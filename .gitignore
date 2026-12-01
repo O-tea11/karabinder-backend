@@ -22,7 +22,9 @@ Thumbs.db
 .idea/
 
 # 大きいバイナリ（モデルキャッシュ・音声・画像）
-models/
+# 先頭の / はリポジトリ直下のみを対象にする指定。これがないと Python の
+# パッケージである app/models/ まで除外してしまう
+/models/
 *.pkl
 *.wav
 *.m4a
