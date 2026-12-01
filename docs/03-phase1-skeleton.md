@@ -424,3 +424,89 @@ uv run pytest                # 3 passed in 0.04s
 | `Card` モデルと最初のマイグレーション | `alembic upgrade head` で `cards` テーブルができる |
 
 学べること: SQLAlchemy 2.0 のモデル定義、マイグレーションの仕組み、接続プール。
+
+---
+
+## 付録: `/docs`（Swagger UI）の読み方
+
+`/docs` で「Try it out」→「Execute」を押すと、**実際に HTTP リクエストがサーバーへ送られます**。
+押した瞬間にサーバーのログに 1 行増えます。
+
+```
+127.0.0.1:57543 - "GET /health HTTP/1.1" 200 OK
+```
+
+### 表示される項目
+
+#### Curl
+
+```bash
+curl -X 'GET' \
+  'http://127.0.0.1:8000/health' \
+  -H 'accept: application/json'
+```
+
+curl はコマンドラインから HTTP リクエストを送るツール。
+「今送ったリクエストをコマンドで書くとこうなる」という表示。
+
+| 部分 | 意味 |
+|---|---|
+| `-X 'GET'` | HTTP メソッド。取得は GET、作成は POST、更新は PATCH、削除は DELETE |
+| `'http://...'` | 宛先の URL |
+| `-H 'accept: application/json'` | リクエストヘッダ。「JSON で返してほしい」という希望 |
+| `\` | 行の継続（1 行で書いてもよい） |
+
+何の役に立つか: ブラウザを使わずに同じ確認ができる。不具合の報告時に言葉より正確に伝わる。
+CI やスクリプトからの疎通確認にも同じ形を使う。
+
+> PowerShell では `curl` が `Invoke-WebRequest` の別名になっている場合がある。
+> 動かないときは `curl.exe` と書く。
+
+#### Code（HTTP ステータスコード）
+
+| コード | 意味 | いつ返すか |
+|---|---|---|
+| 200 OK | 成功 | 取得・更新が成功した |
+| 201 Created | 作成成功 | `POST /cards` で名刺を登録した |
+| 204 No Content | 成功・本文なし | `DELETE /cards/{id}` で削除した |
+| 404 Not Found | 見つからない | 存在しない ID を指定した |
+| 422 Unprocessable Entity | 入力が不正 | 必須項目が無い・型が違う（FastAPI が自動で返す） |
+| 500 Internal Server Error | サーバー側の不具合 | コードが例外を投げた |
+
+#### Response body
+
+`app/api/routes/health.py` の `return HealthResponse(...)` が JSON に変換されたもの。
+`app/schemas/health.py` に書いた項目だけが出る（書いていない項目は返そうとしても出ない）。
+
+#### Response headers
+
+`server: uvicorn` が、実際に応答しているのが ASGI サーバーであることを示す。
+FastAPI はルールを提供しているだけで、通信しているのは uvicorn。
+
+#### 下部の Responses の表
+
+これは実際の通信結果ではなく、**OpenAPI 仕様に書かれた「返ると約束されている形」**。
+`app/schemas/health.py` の `Field(description=...)` がそのまま表示されている。
+つまりスキーマに説明を書くと、フロント担当が読むドキュメントになる。
+
+### 仕組み
+
+```
+app/schemas/health.py（Pydantic のクラス）
+        ↓ FastAPI が自動生成
+/openapi.json（API 仕様の JSON）
+        ↓ Swagger UI が読み込んで画面を組み立てる
+/docs（Try it out のある画面）
+```
+
+`/docs` は静的なドキュメントではなく、`/openapi.json` を読んで動的に組み立てられた画面。
+新しいエンドポイントを追加すれば、何も書かなくても `/docs` に増える。
+
+「Execute」はブラウザから本物のリクエストを送るため、`app/main.py` で CORS を設定する必要がある。
+
+### Phase 3 以降での見え方
+
+`POST /cards` を作ると、「Try it out」でリクエストボディの入力欄が現れる。
+初期値は `CardCreate` スキーマから自動生成されたサンプル。
+`name` を消して Execute すると、422 と「どの項目がなぜ駄目か」を説明する JSON が返る。
+この検証コードを自分で書かなくてよいのが FastAPI + Pydantic の利点。

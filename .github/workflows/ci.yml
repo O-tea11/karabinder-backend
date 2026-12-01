@@ -12,6 +12,32 @@ jobs:
   backend:
     runs-on: ubuntu-latest
 
+    # テストは本物の PostgreSQL に接続する（モックしない）。
+    # services に書くと、GitHub Actions がジョブの前にコンテナを起動し、
+    # ジョブの後に片付けてくれる。ローカルの docker-compose.yml と同じ役割。
+    services:
+      db:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: karabinder
+          POSTGRES_PASSWORD: karabinder
+          POSTGRES_DB: karabinder
+        ports:
+          - 5432:5432
+        # DB が接続を受け付けられるようになるまで待つ。
+        # これがないと「コンテナは起動したが初期化中」の状態で
+        # マイグレーションが走り、接続エラーで失敗することがある
+        options: >-
+          --health-cmd "pg_isready -U karabinder -d karabinder"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # アプリと Alembic が参照する接続先。
+      # services で起動した DB は localhost:5432 で見える
+      DATABASE_URL: postgresql+psycopg://karabinder:karabinder@localhost:5432/karabinder
+
     steps:
       # リポジトリのコードを取得する
       - uses: actions/checkout@v4
@@ -40,6 +66,17 @@ jobs:
 
       - name: 型チェック（mypy）
         run: uv run mypy app
+
+      # マイグレーションを適用し、テストが使うテーブルを作る
+      - name: マイグレーションの適用（Alembic）
+        run: uv run alembic upgrade head
+
+      # モデルの定義と DB の状態が一致しているかを確認する。
+      # 「モデルを変更したのにマイグレーションを作り忘れた」場合にここで失敗する。
+      # この確認がないと、ローカルでは動くのに本番の DB には列が無いという
+      # 状態がマージされてしまう
+      - name: マイグレーションの適用漏れの確認
+        run: uv run alembic check
 
       - name: テスト（pytest）
         run: uv run pytest

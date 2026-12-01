@@ -8,6 +8,7 @@
 | 01 | [FastAPI まとめ](./01-fastapi.md) | バックエンドフレームワークの選定理由、Starlette / Pydantic / ASGI、依存性注入、async の使い分け |
 | 02 | [初期構成の設計](./02-project-structure.md) | ディレクトリ構成、各層の責務、ツール選定（uv / Ruff / mypy / Docker）、Phase 分け |
 | 03 | [Phase 1: 最小の骨組み](./03-phase1-skeleton.md) | pyproject.toml の構成、設定の読み込み、`/health` の実装、テストと CI、詰まった点 |
+| 04 | [Phase 2: DB 接続とマイグレーション](./04-phase2-database.md) | engine と Session の役割、SQLAlchemy 2.0 のモデル定義、Alembic の仕組み、`/health/db` |
 
 ## 進め方
 

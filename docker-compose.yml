@@ -1,0 +1,51 @@
+# ローカル開発用の PostgreSQL を起動するための設定。
+# 起動:   docker compose up -d
+# 状態:   docker compose ps
+# ログ:   docker compose logs db
+# 停止:   docker compose down          （データは残る）
+# 全消去: docker compose down -v       （volume も消すのでデータが消える）
+
+services:
+  db:
+    # PostgreSQL に pgvector 拡張が組み込まれた公式イメージ。
+    # 素の postgres イメージを使うと、Phase 6 の意味検索で pgvector を
+    # 自分でビルドする必要がある。最初からこのイメージを使えばその手間がない。
+    image: pgvector/pgvector:pg17
+
+    # コンテナを消しても自動で復活させない。開発用なので手動で管理する
+    restart: unless-stopped
+
+    environment:
+      # このイメージが初回起動時に読む変数。ユーザー・パスワード・DB を自動で作る
+      POSTGRES_USER: karabinder
+      POSTGRES_PASSWORD: karabinder
+      POSTGRES_DB: karabinder
+      # 日本語を含むデータを扱うため、照合順序と文字コードを明示する
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+
+    ports:
+      # ホスト側 5432 → コンテナ側 5432。
+      # ホストに PostgreSQL を直接入れている場合は衝突するので、
+      # その場合は左側を 5433 などに変える（.env の DATABASE_URL も合わせる）
+      - "5432:5432"
+
+    volumes:
+      # 名前付き volume にデータを置く。コンテナを作り直してもデータが残る。
+      # ホストのディレクトリを直接マウントしないのは、Windows では
+      # ファイル権限の問題で PostgreSQL が起動しないことがあるため
+      - pgdata:/var/lib/postgresql/data
+
+    healthcheck:
+      # DB が接続を受け付けられる状態かを定期的に確認する。
+      # 「コンテナは起動したが PostgreSQL の初期化が終わっていない」状態で
+      # アプリが接続しようとして失敗するのを防げる
+      test: ["CMD-SHELL", "pg_isready -U karabinder -d karabinder"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+
+# Redis（ジョブキュー用）は Phase 5 でここに追加する。
+# 現時点では使わないため、起動するサービスを増やさない。
