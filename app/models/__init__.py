@@ -16,3 +16,17 @@ schemas/ との違い:
 モデルを読んで差分を検出する。新しいモデルを作ったら、Alembic から見えるよう
 このファイルで import する必要がある。
 """
+
+from app.db.base import Base
+from app.models.card import Card
+
+# __all__ は「from app.models import * で何を公開するか」の指定。
+# ここに書いておくことで、import が使われていないように見えても
+# Lint（Ruff の F401: 未使用の import）に消されない。
+#
+# なぜ import する必要があるのか:
+#   Alembic は Base.metadata を見て「コードにあるテーブル」を把握する。
+#   モデルのクラスは import されて初めて Base に登録されるため、
+#   どこからも import されていないモデルは Alembic に見えず、
+#   マイグレーションを生成しても「テーブルを削除する」差分が出てしまう。
+__all__ = ["Base", "Card"]

@@ -12,8 +12,8 @@
 
 フロントとバックエンドは REST API(JSON) で連携し、FastAPI が出力する OpenAPI 仕様からフロント側の TypeScript 型を生成します。
 
-> **現在の状況**: Phase 1（最小の骨組み）まで完了しています。`uv run fastapi dev app/main.py` でサーバーが起動し、`/health` と `/docs` が利用できます。
-> **データベースはまだ使っていません**（Phase 2 で追加）。そのため以下のセットアップ手順のうち「1. データベースを起動する」と「4. マイグレーションを適用する」は、まだ実行できません。
+> **現在の状況**: Phase 2（DB 接続とマイグレーション）まで完了しています。PostgreSQL に `cards` テーブルを作り、`/health/db` で接続状態を確認できます。
+> 名刺の登録・取得（CRUD API）は Phase 3 で実装します。
 
 ---
 
@@ -85,16 +85,16 @@ winget install --id Docker.DockerDesktop
 
 ## セットアップ
 
-### 1. データベースを起動する（Phase 2 以降）
+### 1. データベースを起動する
 
 ```bash
 docker compose up -d
 ```
 
-PostgreSQL（pgvector 入り）が `localhost:5432`、Redis が `localhost:6379` で起動します。
+PostgreSQL（pgvector 入り）が `localhost:5432` で起動します。
 `docker compose ps` で状態、`docker compose logs db` でログを確認できます。
 
-> `docker-compose.yml` は Phase 2 で追加します。現時点ではこの手順は不要です。
+> Redis（ジョブキュー用）は Phase 5 で追加します。
 
 ### 2. 依存ライブラリをインストールする
 
@@ -112,13 +112,13 @@ cp .env.example .env
 
 `.env` には DB の接続先や API キーを書きます。**`.env` は絶対にコミットしないでください**（`.gitignore` 済み）。
 
-### 4. マイグレーションを適用する（Phase 2 以降）
+### 4. マイグレーションを適用する
 
 ```bash
 uv run alembic upgrade head
 ```
 
-> Alembic の設定は Phase 2 で追加します。現時点ではこの手順は不要です。
+DB にテーブルを作成します。`alembic current` で適用状況を確認できます。
 
 ### 5. 開発サーバーを起動する
 
@@ -128,7 +128,8 @@ uv run fastapi dev app/main.py
 
 | URL | 内容 |
 |---|---|
-| http://localhost:8000/health | 疎通確認 |
+| http://localhost:8000/health | 疎通確認（DB には依存しない） |
+| http://localhost:8000/health/db | DB の接続確認と、適用済みマイグレーションの確認 |
 | http://localhost:8000/docs | Swagger UI。ブラウザから API を試せる |
 | http://localhost:8000/openapi.json | OpenAPI 仕様（フロントの型生成に使う） |
 
@@ -163,6 +164,32 @@ uv run mypy app              # 型チェック
 ```bash
 uv run pytest                # テスト
 ```
+
+> テストは本物の PostgreSQL に接続します。事前に `docker compose up -d` と
+> `uv run alembic upgrade head` を実行してください。DB が無いと `/health/db` の
+> テストが失敗します。
+
+### マイグレーション（Alembic）
+
+モデル（`app/models/`）を変更したら、マイグレーションを作成して適用します。
+
+```bash
+uv run alembic revision --autogenerate -m "変更内容の説明"
+```
+
+```bash
+uv run alembic upgrade head
+```
+
+| コマンド | 内容 |
+|---|---|
+| `alembic current` | 今どこまで適用済みか |
+| `alembic history` | マイグレーションの履歴 |
+| `alembic downgrade -1` | 1 つ前の状態に戻す |
+| `alembic check` | モデルと DB の状態が一致しているか（CI でも実行） |
+
+生成されたファイルは `alembic/versions/` に入ります。**自動生成の結果は必ず目で確認**してください
+（列の削除やリネームは、意図と違う操作に変換されることがあります）。
 
 > **Ruff** は従来の flake8(lint) + black(整形) + isort(import 並べ替え) を 1 つにまとめたツールです。
 > Rust 実装で数十倍速く、設定も `pyproject.toml` に集約できます。
@@ -286,7 +313,8 @@ Closes #38
 
 - Ruff による lint・フォーマット確認（`ruff check` / `ruff format --check`）
 - mypy による型チェック
-- pytest によるテスト
+- Alembic のマイグレーション適用と、適用漏れの確認（`alembic upgrade head` / `alembic check`）
+- pytest によるテスト（PostgreSQL の service コンテナに接続して実行）
 
 フロントエンド（ESLint・型チェック・テスト）は [karabinder-frontend](https://github.com/ad2605at-ctrl/karabinder-frontend) 側の CI で実行します。
 

@@ -17,11 +17,14 @@ requires-python = ">=3.13,<3.14"
 # 本番でも必要な依存。バージョンは「これ以上」という下限だけを書き、
 # 実際に使う厳密なバージョンは uv.lock に固定する（下限だけだと再現性がないため）。
 dependencies = [
+    "alembic>=1.20.1",
     # fastapi[standard] には uvicorn（ASGI サーバー）、fastapi-cli、httpx、
     # python-multipart（ファイルアップロード用）などがまとめて入る。
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
+    "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.0",
+    "sqlalchemy>=2.1.9",
 ]
 
 # 開発時だけ必要なツール。PEP 735 の dependency-groups で定義する。
@@ -40,9 +43,16 @@ dev = [
 line-length = 100          # black のデフォルト 88 より少し広い。日本語コメントが入るため
 target-version = "py313"   # 3.13 向けの構文に合わせて判定する
 
-# docs/ を対象外にする。Markdown 内の Python コードブロックも整形対象になるが、
-# ドキュメントのコードは説明のために省略した断片なので、整形されると説明が崩れる。
-exclude = ["docs"]
+# 対象外にするディレクトリ。
+#   docs           : Markdown 内の Python コードブロックも整形対象になるが、
+#                    ドキュメントのコードは説明のために省略した断片なので、
+#                    整形されると説明が崩れる
+#   alembic/versions: Alembic が自動生成するマイグレーション。行の折り返しや
+#                    import の順序は Alembic の生成ルールに従うため、
+#                    生成するたびに手で直すことになる。内容は人が読んでレビューするが、
+#                    整形のルールは適用しない（他プロジェクトでも migrations は
+#                    Lint の対象外にするのが一般的）
+exclude = ["docs", "alembic/versions"]
 
 [tool.ruff.lint]
 # 有効にするルールの種類。空だと最低限しか見ないので明示する。

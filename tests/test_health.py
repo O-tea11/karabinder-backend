@@ -60,3 +60,29 @@ def test_openapi_contains_health(client: TestClient) -> None:
 
     assert "/health" in schema["paths"]
     assert "get" in schema["paths"]["/health"]
+
+
+def test_health_db_returns_revision(client: TestClient) -> None:
+    """DB に接続でき、適用済みのマイグレーションが返ること。
+
+    このテストは実際に PostgreSQL へ接続する（モックしない）。
+
+    なぜ本物の DB を使うのか:
+        接続設定・ドライバ・型の扱いは「本物に繋いで初めて分かる」部分が多い。
+        モックで置き換えると、SQL の書き間違いや timestamptz の扱いの差異を
+        検出できない。ローカルでは docker compose、CI では service コンテナで
+        PostgreSQL を用意する。
+
+    前提:
+        docker compose up -d で DB が起動し、alembic upgrade head が
+        適用されていること。未適用の場合は 503 が返るため、このテストは失敗する。
+    """
+    response = client.get("/health/db")
+
+    assert response.status_code == 200
+
+    body = response.json()
+    assert body["status"] == "ok"
+    # リビジョンは 12 桁程度のランダムな文字列。値は変わるので存在だけを確認する
+    assert isinstance(body["migration_revision"], str)
+    assert body["migration_revision"]

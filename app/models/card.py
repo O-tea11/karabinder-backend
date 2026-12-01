@@ -1,0 +1,89 @@
+"""名刺（cards テーブル）のモデル定義。"""
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, String, func
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class Card(Base):
+    """名刺 1 枚を表す。
+
+    SQLAlchemy 2.0 の書き方:
+        Mapped[型] と mapped_column() を使う。1.x の Column() と違い、
+        型ヒントから「NULL を許すか」を判断できる。
+
+            Mapped[str]         → NOT NULL（必須）
+            Mapped[str | None]  → NULL 許可（任意）
+
+        型を書くことがそのままスキーマの定義になるため、
+        Pydantic と同じ考え方で書ける（mypy も型を追える）。
+
+    なぜ氏名以外をすべて任意にしているのか:
+        OCR の結果は完全ではなく、名刺に部署や役職が書かれていない場合もある。
+        必須にすると「読み取れなかったので登録できない」状態になってしまう。
+        確実に埋まるのは氏名だけなので、それ以外は後から編集できる前提にする。
+    """
+
+    __tablename__ = "cards"
+
+    # 主キー。整数の自動採番（PostgreSQL では identity 列になる）
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # 氏名。index=True にすると名前での検索が速くなる。
+    # String(255) の長さ指定は PostgreSQL では性能に影響しないが、
+    # 「想定外に長い値が入らない」制約として機能する
+    name: Mapped[str] = mapped_column(String(255), index=True)
+
+    # よみ。「やまだ たろう」のような読み。五十音順の並べ替えや
+    # 読みでの検索に使う（OCR では取得できないため手入力か LLM で補完）
+    name_kana: Mapped[str | None] = mapped_column(String(255))
+
+    # 会社名。会社での絞り込みに使うので index を張る
+    company: Mapped[str | None] = mapped_column(String(255), index=True)
+
+    department: Mapped[str | None] = mapped_column(String(255))
+
+    # 役職。title という名前は紛らわしい（記事のタイトルなどと混ざる）ので job_title にする
+    job_title: Mapped[str | None] = mapped_column(String(255))
+
+    # 電話番号は phonenumbers ライブラリで正規化した形（+81... 形式）で保存する予定。
+    # 数値型にしないのは、先頭の 0 が消え、内線番号やハイフンを保持できないため
+    phone: Mapped[str | None] = mapped_column(String(50))
+
+    email: Mapped[str | None] = mapped_column(String(255))
+
+    # 業界。Phase 6 で LLM が推定して入れる。
+    # 選択肢を固定できないので Enum ではなく文字列にしている
+    industry: Mapped[str | None] = mapped_column(String(100), index=True)
+
+    # 名刺画像の URL（S3 互換ストレージ上の場所）。
+    # 画像そのものを DB に入れない理由: DB の容量とバックアップが膨らみ、
+    # 取得のたびに DB の帯域を使う。オブジェクトストレージに置き、URL だけを持つ
+    image_url: Mapped[str | None] = mapped_column(String(1024))
+
+    # 名刺を撮影した日時。会話記録と紐づける基準になる重要な値。
+    # timezone=True にすると PostgreSQL の timestamptz 型になり、
+    # UTC で保存されてタイムゾーンの情報が失われない
+    captured_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # 作成・更新日時。
+    # server_default=func.now() は「既定値を DB 側で入れる」指定。
+    # Python 側で datetime.now() を入れると、アプリのサーバーの時計が
+    # ずれている場合に不正確になる。DB の時計を正とする
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    # onupdate は UPDATE 文が実行されるときに値を入れ直す指定
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    def __repr__(self) -> str:
+        """デバッグ時に中身が分かるようにする（print やログで使う）。"""
+        return f"Card(id={self.id!r}, name={self.name!r}, company={self.company!r})"

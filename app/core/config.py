@@ -54,6 +54,26 @@ class Settings(BaseSettings):
         default_factory=lambda: ["http://localhost:8081", "http://localhost:19006"],
     )
 
+    # PostgreSQL への接続先。
+    #
+    # URL の読み方:
+    #   postgresql+psycopg://karabinder:karabinder@localhost:5432/karabinder
+    #   ─────────┬──────── ─────┬──── ─────┬──── ────┬──── ─┬── ────┬─────
+    #            方言+ドライバ   ユーザー   パスワード  ホスト  ポート  DB 名
+    #
+    # なぜ psycopg（3 系）を使うのか:
+    #   PostgreSQL に接続するドライバには psycopg2 と psycopg（3 系）がある。
+    #   psycopg2 は長く使われてきたが開発が落ち着いており、psycopg 3 は
+    #   非同期（async）に対応し、サーバー側プリペアドステートメントなどの
+    #   新しい機能を持つ。将来 async に移行する可能性を残すため 3 系を選んだ。
+    #   SQLAlchemy 2.0 も psycopg 3 を正式にサポートしている。
+    #
+    # デフォルト値を書いている理由:
+    #   docker-compose.yml の設定と一致させてあるので、.env が無くても
+    #   ローカルでは動く。本番では必ず環境変数 DATABASE_URL で上書きする
+    #   （パスワードをリポジトリに置かないため）。
+    database_url: str = "postgresql+psycopg://karabinder:karabinder@localhost:5432/karabinder"
+
 
 @lru_cache
 def get_settings() -> Settings:
