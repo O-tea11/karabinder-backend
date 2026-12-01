@@ -16,6 +16,18 @@ Alembic の仕組み:
     alembic downgrade -1                        1 つ前に戻す
     alembic current                             今どこまで適用済みか
     alembic history                             履歴の一覧
+    alembic check                               モデルと DB が一致しているか
+
+注意: alembic.ini には日本語を書かないこと
+    Alembic は alembic.ini を encoding="locale" で読む。日本語版 Windows では
+    ロケールのエンコーディングが cp932 になるため、UTF-8 で保存された日本語の
+    コメントを読もうとして UnicodeDecodeError で全コマンドが失敗する。
+
+        UnicodeDecodeError: 'cp932' codec can't decode byte 0x82 ...
+
+    このファイル（Python のソース）と docs/ の Markdown は UTF-8 として
+    読まれるため日本語を書いてよい。設定の説明が必要な場合はここに書く。
+    tests/test_config_files.py が alembic.ini の ASCII 以外の文字を検出する。
 """
 
 from logging.config import fileConfig

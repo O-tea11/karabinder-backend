@@ -478,6 +478,57 @@ down_revision: str | Sequence[str] | None = ...
 20261201_0518-67995fe34f68_create_cards_table.py
 ```
 
+### 5.4 日本語版 Windows で alembic コマンドが全部失敗する（後日発覚）
+
+Linux では問題なく動いたが、**日本語版 Windows で実行すると全コマンドが失敗した**。
+
+```
+File ".../alembic/util/compat.py", line 130, in read_config_parser
+    return file_config.read(file_argument, encoding="locale")
+UnicodeDecodeError: 'cp932' codec can't decode byte 0x82 in position 628:
+illegal multibyte sequence
+```
+
+#### 原因
+
+Alembic は `alembic.ini` を **`encoding="locale"`**（実行環境のロケールのエンコーディング）で読む。
+
+| 環境 | ロケールのエンコーディング | 結果 |
+|---|---|---|
+| Linux / CI | UTF-8 | 日本語のコメントも読める |
+| 日本語版 Windows | **cp932** | UTF-8 の日本語を読めず例外 |
+
+`alembic.ini` に日本語のコメントを書いていたことが原因。
+**CI は Linux で動くため、この不具合は CI では検出できなかった。**
+
+#### 対処
+
+1. `alembic.ini` を **ASCII のみ**にした（コメントを英語に書き換え）
+2. 日本語の説明は `alembic/env.py`（Python のソース）と この docs に移した
+3. `tests/test_config_files.py` を追加し、`.ini` ファイルに ASCII 以外の文字が
+   入ったらテストが失敗するようにした
+
+#### 他のファイルは大丈夫なのか
+
+同じ問題が起きるのは「ロケールのエンコーディングで読まれるファイル」だけ。
+
+| ファイル | 読み方 | 日本語を書いてよいか |
+|---|---|---|
+| `alembic.ini` | ロケール（cp932 になりうる） | **駄目** |
+| `pyproject.toml` | TOML の仕様で UTF-8 固定 | よい |
+| `.env` | `env_file_encoding="utf-8"` を明示済み | よい |
+| `*.py` | Python のソースは既定で UTF-8 | よい |
+| `*.mako` | Mako が既定で UTF-8 として読む | よい |
+| `*.yml` | Docker Compose / GitHub Actions ともに UTF-8 | よい |
+
+#### 学べること
+
+**「自分の環境で動いた」は「他の環境で動く」を意味しない。**
+特にエンコーディングとパス区切り文字は、Windows と Linux で挙動が変わる代表例。
+CI を Linux だけで動かしている場合、Windows 固有の問題は人が踏むまで分からない。
+だからこそ、**内容そのものを検査するテスト**（ロケールに依存しない形）にしておくと、
+どの環境でも同じ結果が得られる。
+
 ---
 
 ## 6. CI の変更
