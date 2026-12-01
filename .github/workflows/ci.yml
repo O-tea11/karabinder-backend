@@ -1,0 +1,45 @@
+# Lint・型チェック・テストを自動実行する設定（GitHub Actions）。
+# PR を作成・更新したときと、main に push されたときに動く。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # ブランチを限定しない。全ブランチからの PR で動かすため
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+
+    steps:
+      # リポジトリのコードを取得する
+      - uses: actions/checkout@v4
+
+      # uv をインストールする。
+      # Python 本体は uv が .python-version を読んで自動で用意するので、
+      # actions/setup-python は不要。
+      - name: uv のセットアップ
+        uses: astral-sh/setup-uv@v5
+        with:
+          # ダウンロードした依存をキャッシュし、2 回目以降を速くする
+          enable-cache: true
+
+      # --locked は「uv.lock の通りにインストールし、lock を更新しない」指定。
+      # pyproject.toml と uv.lock がずれている場合はここで失敗する。
+      # ローカルと CI で違うバージョンが入る事故を防げる。
+      - name: 依存のインストール
+        run: uv sync --locked
+
+      - name: Lint（Ruff）
+        run: uv run ruff check .
+
+      # 整形済みかどうかだけを確認する（--check を付けるとファイルを書き換えない）
+      - name: フォーマット確認（Ruff）
+        run: uv run ruff format --check .
+
+      - name: 型チェック（mypy）
+        run: uv run mypy app
+
+      - name: テスト（pytest）
+        run: uv run pytest
