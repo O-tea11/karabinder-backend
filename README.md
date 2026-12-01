@@ -12,8 +12,8 @@
 
 フロントとバックエンドは REST API(JSON) で連携し、FastAPI が出力する OpenAPI 仕様からフロント側の TypeScript 型を生成します。
 
-> **現在の状況**: 設計フェーズです。`docs/` に学習・設計ドキュメントがあり、アプリ本体（`app/`）はこれから Phase 1 から順に実装します。
-> そのため以下の「セットアップ」「テスト・Lint の実行」は Phase 1 実装後に有効になります。
+> **現在の状況**: Phase 1（最小の骨組み）まで完了しています。`uv run fastapi dev app/main.py` でサーバーが起動し、`/health` と `/docs` が利用できます。
+> **データベースはまだ使っていません**（Phase 2 で追加）。そのため以下のセットアップ手順のうち「1. データベースを起動する」と「4. マイグレーションを適用する」は、まだ実行できません。
 
 ---
 
@@ -85,7 +85,7 @@ winget install --id Docker.DockerDesktop
 
 ## セットアップ
 
-### 1. データベースを起動する
+### 1. データベースを起動する（Phase 2 以降）
 
 ```bash
 docker compose up -d
@@ -93,6 +93,8 @@ docker compose up -d
 
 PostgreSQL（pgvector 入り）が `localhost:5432`、Redis が `localhost:6379` で起動します。
 `docker compose ps` で状態、`docker compose logs db` でログを確認できます。
+
+> `docker-compose.yml` は Phase 2 で追加します。現時点ではこの手順は不要です。
 
 ### 2. 依存ライブラリをインストールする
 
@@ -110,11 +112,13 @@ cp .env.example .env
 
 `.env` には DB の接続先や API キーを書きます。**`.env` は絶対にコミットしないでください**（`.gitignore` 済み）。
 
-### 4. マイグレーションを適用する
+### 4. マイグレーションを適用する（Phase 2 以降）
 
 ```bash
 uv run alembic upgrade head
 ```
+
+> Alembic の設定は Phase 2 で追加します。現時点ではこの手順は不要です。
 
 ### 5. 開発サーバーを起動する
 
@@ -286,8 +290,9 @@ Closes #38
 
 フロントエンド（ESLint・型チェック・テスト）は [karabinder-frontend](https://github.com/ad2605at-ctrl/karabinder-frontend) 側の CI で実行します。
 
-> CI の設定ファイルは、Phase 1 で `pyproject.toml` と最初のテストを作った後に追加します。
-> チェック対象が存在しない状態で CI を置いても意味がないためです。
+`actions/setup-python` は使っていません。uv が `.python-version` を読んで Python 本体を用意するためです。
+`uv sync --locked` は `uv.lock` の通りにインストールする指定で、`pyproject.toml` と `uv.lock` が
+ずれている場合は CI が失敗します（lock の更新忘れを検出できます）。
 
 ---
 
