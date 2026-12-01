@@ -328,6 +328,8 @@ Closes #38
 
 - `uv: command not found` → uv が入っていないか、PATH が通っていません。PowerShell を再起動して `uv --version` を試してください。
 - `docker: command not found` / `Cannot connect to the Docker daemon` → Docker Desktop が起動していません。タスクトレイのクジラのアイコンが動いている状態か確認してください。
+- Windows で `failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine` → Docker Desktop のエンジンが動いていません。`docker version` を実行し、`Client:` だけが表示されて `Server:` が無ければこれです。`Context: desktop-linux` と出ていれば Docker Desktop 自体はインストール済みなので、スタートメニューから起動し、ウィンドウ左下が "Engine running" になるまで待ってください。
+- `alembic` コマンドが `UnicodeDecodeError: 'cp932' codec can't decode byte ...` で失敗する → `alembic.ini` に ASCII 以外の文字（日本語など）が入っています。Alembic はこのファイルを実行環境のロケール（日本語版 Windows では cp932）で読むため、UTF-8 の日本語を読めません。`alembic.ini` は ASCII のみで書き、説明は `alembic/env.py` か `docs/` に書いてください（`uv run pytest` がこれを検出します）。
 - DB に繋がらない（`connection refused`） → `docker compose ps` でコンテナが `running` か確認。`.env` の `DATABASE_URL` のポートが `docker-compose.yml` と一致しているかも確認してください。
 - `alembic upgrade head` でエラー → DB が起動しているか、`alembic/versions/` に未適用のマイグレーションが残っていないか確認してください。
 - ポートが使用中というエラー → 既に起動している `fastapi dev` や `docker compose` が残っていないか確認して停止してください（`docker compose down`）。
