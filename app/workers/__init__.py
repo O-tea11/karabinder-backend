@@ -2,7 +2,8 @@
 
 | ファイル / ディレクトリ | 役割 |
 |---|---|
-| queue.py | RQ / Celery の設定、ジョブの投入関数 |
+| queue.py | RQ の設定、ジョブを積む・取得する関数 |
+| __main__.py | worker の起動（uv run python -m app.workers） |
 | tasks/ | 実際に時間のかかる処理 |
 
 API プロセスと分ける理由:

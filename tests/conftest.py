@@ -24,11 +24,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_job_queue
 from app.core.config import Settings, get_settings
 from app.core.storage import ensure_bucket, get_client
 from app.db.engine import engine
 from app.db.session import get_db
 from app.main import create_app
+from app.workers.queue import get_queue, get_redis
 
 
 @pytest.fixture
@@ -105,6 +107,9 @@ def client(db_session: Session) -> Iterator[TestClient]:
     """
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db_session
+    # ジョブキューも、開発用（Redis の DB 0）ではなくテスト用（DB 15）を使う。
+    # 差し替えるだけで、ジョブの API を呼ばないテストでは Redis に接続しない
+    app.dependency_overrides[get_job_queue] = lambda: get_queue(_job_test_settings())
 
     with TestClient(app) as test_client:
         yield test_client
@@ -144,3 +149,31 @@ def storage() -> Iterator[StorageTestContext]:
         listed = client.list_objects_v2(Bucket=TEST_STORAGE_BUCKET, Prefix=context.prefix)
         for item in listed.get("Contents", []):
             client.delete_object(Bucket=TEST_STORAGE_BUCKET, Key=item["Key"])
+
+
+# テスト用の Redis の DB 番号。開発中のジョブ（DB 0）を消さないため（docs/specs/jobs.md §9）
+TEST_REDIS_DB = 15
+
+
+def _job_test_settings() -> Settings:
+    base = get_settings().redis_url.rsplit("/", 1)[0]
+    return get_settings().model_copy(update={"redis_url": f"{base}/{TEST_REDIS_DB}"})
+
+
+@pytest.fixture
+def job_settings() -> Iterator[Settings]:
+    """テスト用の Redis（DB 15）の設定。テストの前後で DB 15 を空にする。
+
+    DB のロールバックと同じく「テストの後に何も残さない」ための仕組み。
+    Redis にはロールバックが無いので、テスト専用の DB 番号を丸ごと空にする。
+    flushdb は「今つないでいる DB 番号だけ」を空にする命令で、DB 0 には影響しない。
+    """
+    settings = _job_test_settings()
+    redis = get_redis(settings)
+    # 万一の取り違えで開発用の DB を消さないよう、DB 番号を確かめてから空にする
+    assert redis.connection_pool.connection_kwargs.get("db") == TEST_REDIS_DB
+    redis.flushdb()
+    try:
+        yield settings
+    finally:
+        redis.flushdb()
