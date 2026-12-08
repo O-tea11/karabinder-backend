@@ -17,7 +17,7 @@
 | [名刺（cards）の API](./cards.md) | #6〜#10、#17、#19 | 実装済み |
 | [名刺画像のアップロードと取得](./card-image.md) | #19 | 実装済み |
 | [名刺画像の OCR と項目の抽出](./card-ocr.md) | #24 | レビュー待ち |
-| [会話記録（conversations）](./conversations.md) | #11 | レビュー待ち |
+| [会話記録（conversations）](./conversations.md) | #11、#12 | レビュー待ち |
 
 ## 書き方
 

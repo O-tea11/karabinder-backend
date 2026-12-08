@@ -1,0 +1,125 @@
+"""会話記録（conversations）に対する DB 操作。
+
+持ち主（owner_id）を必須のキーワード引数にしている理由:
+    会話記録は owner_id を持たず、持ち主は名刺をたどって決まる
+    （docs/specs/conversations.md CONV-03）。
+    そのため「自分の会話記録か」を判断するには cards との JOIN が必要になる。
+
+    引数を省略できないようにしておくと、絞り込みを書き忘れた呼び出しは
+    mypy と実行時の両方でエラーになり、他人の会話記録が漏れる経路を
+    作れない（名刺と同じ方針。docs/specs/cards.md CARD-50）。
+
+    取得してから持ち主を比べるのではなく、SQL の条件に入れる理由は
+    docs/09-authorization.md §3。
+"""
+
+from collections.abc import Sequence
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.card import Card
+from app.models.conversation import Conversation
+from app.schemas.conversation import ConversationCreate, ConversationUpdate
+
+
+def create_conversation(db: Session, payload: ConversationCreate, *, card_id: int) -> Conversation:
+    """会話記録を 1 件追加して、追加後のオブジェクトを返す。
+
+    card_id を payload ではなく引数で受け取る理由:
+        どの名刺に付けるかは URL（POST /cards/{card_id}/conversations）が
+        決める。本文にも書けるようにすると、URL と本文で違う名刺を
+        指せてしまう。
+
+    持ち主の確認をここで行わない理由:
+        この関数を呼ぶ前に、route 側が「その名刺がログイン中のユーザーの
+        ものか」を確かめている（確かめずに呼べば他人の名刺に書けてしまうが、
+        それは route の責務）。crud を 2 度 DB に問い合わせる形にすると、
+        同じ確認を二重に行うことになる。
+    """
+    conversation = Conversation(**payload.model_dump(), card_id=card_id)
+    db.add(conversation)
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
+def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:
+    """ある名刺の会話記録を、新しい順（met_at の降順）に取得する。
+
+    ページ分けを付けていない理由:
+        1 人の相手と会う回数は多くても数十回で、名刺の一覧
+        （人数が増え続ける）とは性質が違う。
+        必要になってから limit / offset を足す。
+
+    order_by に id を足している理由:
+        met_at が同じ記録が 2 件あったときの順番を確定させる。
+        これが無いと並び順が DB の都合になり、実行ごとに変わりうる
+        （Issue #7 で扱った話と同じ）。
+
+    Card.conversations（モデルの relationship）を使わない理由:
+        あちらは「名刺のオブジェクトを起点にたどる」ための定義で、
+        使うには先に名刺を読み込む必要がある。
+        ここでは card_id だけで直接引けるので、問い合わせが 1 回で済む。
+    """
+    stmt = (
+        select(Conversation)
+        .where(Conversation.card_id == card_id)
+        .order_by(Conversation.met_at.desc(), Conversation.id.desc())
+    )
+    return db.scalars(stmt).all()
+
+
+def get_conversation(db: Session, conversation_id: int, *, owner_id: int) -> Conversation | None:
+    """会話記録を 1 件取得する。自分のものでなければ None を返す。
+
+    JOIN している理由:
+        会話記録は持ち主を持たないため、cards をたどって
+        「その名刺の持ち主がこのユーザーか」を確かめる必要がある。
+        SQL の条件に入れることで、他人の記録はそもそも取得できない。
+
+            SELECT ... FROM conversations
+            JOIN cards ON cards.id = conversations.card_id
+            WHERE conversations.id = :id AND cards.owner_id = :owner_id
+
+    db.get() を使わない理由:
+        db.get() は主キーだけで引くので、持ち主の条件を付けられない。
+        「取得してから持ち主を比べる」書き方になり、比較を書き忘れると
+        他人の記録を返してしまう。
+
+    None を返すだけで 404 を投げない理由:
+        「見つからない」をどう扱うかは呼び出し側の判断。
+        crud 層は HTTP を知らないままにしておく（名刺と同じ）。
+    """
+    stmt = (
+        select(Conversation)
+        .join(Card, Card.id == Conversation.card_id)
+        .where(Conversation.id == conversation_id, Card.owner_id == owner_id)
+    )
+    return db.scalars(stmt).first()
+
+
+def update_conversation(
+    db: Session, conversation: Conversation, payload: ConversationUpdate
+) -> Conversation:
+    """会話記録の一部を更新する。
+
+    exclude_unset=True で「実際に送られた項目」だけを取り出す。
+    これがないと、送らなかった項目まで None で上書きされる
+    （詳細は docs/05-phase3-cards-crud.md 5.2）。
+    """
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(conversation, field, value)
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
+def delete_conversation(db: Session, conversation: Conversation) -> None:
+    """会話記録を削除する（物理削除）。
+
+    名刺の削除（app/crud/card.py の delete_card）と同じ方針。
+    会話記録だけを消しても、名刺や他の記録には影響しない。
+    """
+    db.delete(conversation)
+    db.commit()
