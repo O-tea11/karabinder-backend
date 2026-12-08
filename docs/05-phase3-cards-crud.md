@@ -300,10 +300,18 @@ assert ['山田太郎', '山田太郎'] == ['山田太郎']
 直し方は、トランザクションを開いた直後に**全テーブルの行を消してからテストに渡す**ことです。
 
 ```python
-for table in reversed(Base.metadata.sorted_tables):
-    session.execute(delete(table))
-session.flush()
+try:
+    for table in reversed(Base.metadata.sorted_tables):
+        session.execute(delete(table))
+
+    yield session
+finally:
+    session.close()
+    transaction.rollback()
+    connection.close()
 ```
+
+この処理を `try` の中に入れているのには理由があります。外に置くと、消す途中で失敗したときに `finally` の後片付けを通らず、**接続をプールに返さないまま例外が上がります**。接続の上限（既定で最大 15 本）を使い切った時点で、以降のテストは「接続待ち」で止まり、**本当の原因（たとえば `relation "users" does not exist`）が出なくなります**。前準備も後片付けの対象、という形にしておきます。
 
 この `DELETE` も最後の `rollback` で元に戻るので、**手元で登録したデータは消えません**（テストから見えなくなるだけです）。消す順番を逆にしているのは、外部キーで参照されている行を先に消すと制約違反になるためです。`sorted_tables` は「参照される側が先」の順なので、逆から消せば安全です。`alembic_version` は `Base.metadata` に無いので触りません（`/health/db` のテストが読むため、消してはいけません）。
 

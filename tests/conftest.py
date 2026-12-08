@@ -94,12 +94,15 @@ def db_session() -> Iterator[Session]:
         join_transaction_mode="create_savepoint",
     )
 
-    # テストから見える DB を空の状態にそろえる（理由は上の docstring）
-    for table in reversed(Base.metadata.sorted_tables):
-        session.execute(delete(table))
-    session.flush()
-
     try:
+        # テストから見える DB を空の状態にそろえる（理由は上の docstring）。
+        # この処理も try の中に入れているのは、途中で失敗したときに
+        # finally の後片付けを必ず通すため。外に置くと、接続を返さずに
+        # 例外が上がり、プールの接続（既定で最大 15 本）を使い切った時点で
+        # 「接続待ち」になって、本当の原因が出なくなる
+        for table in reversed(Base.metadata.sorted_tables):
+            session.execute(delete(table))
+
         yield session
     finally:
         session.close()
