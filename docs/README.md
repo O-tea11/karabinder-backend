@@ -14,6 +14,7 @@
 | 07 | [オブジェクトストレージ（S3 互換）](./07-storage.md) | オブジェクトストレージの考え方、S3 互換、RustFS を選んだ理由（MinIO のメンテナンス終了）、boto3、テスト用バケット |
 | 08 | [ジョブキュー（Redis + RQ）](./08-job-queue.md) | 重い処理を API から切り離す理由、キューの仕組み、RQ と Redis の選定、SimpleWorker を選んだ理由、ジョブの状態と TTL |
 | 09 | [認可：自分の名刺だけを扱う](./09-authorization.md) | 認証と認可の違い、IDOR、持ち主を SQL の条件で絞る理由、他人のものに 404、Mass Assignment、外部キーと ON DELETE、既存データのマイグレーション |
+| 10 | [Phase 4: 会話記録](./10-phase4-conversations.md) | 1 対多の表し方、外部キーと relationship、ON DELETE CASCADE と passive_deletes、NOT NULL の決め方、varchar と text |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 
