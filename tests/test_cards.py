@@ -5,6 +5,8 @@ Issue #6 の完了条件を確認する。
     - 氏名が空、または 255 文字を超える場合は 422 が返る
 """
 
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -54,8 +56,14 @@ def test_create_card_with_all_fields(client: TestClient) -> None:
             continue  # 日時は表記が UTC に正規化されるので別に確認する
         assert body[key] == value
 
-    # +09:00 で送った時刻が、同じ瞬間を指す値として保存されていること
-    assert body["captured_at"] in ("2026-12-08T01:30:00Z", "2026-12-08T01:30:00+00:00")
+    # +09:00 で送った時刻が、同じ瞬間を指す値として保存されていること。
+    # 文字列で比較しないのは、PostgreSQL が timestamptz を返すときの表記が
+    # サーバーのタイムゾーン設定で変わるため（UTC なら +00:00、
+    # Asia/Tokyo 設定のサーバーなら +09:00 で返る）。
+    # どちらも同じ瞬間なので、datetime に戻してから比べる。
+    assert datetime.fromisoformat(body["captured_at"]) == datetime.fromisoformat(
+        payload["captured_at"]
+    )
 
 
 def test_create_card_persists_row(client: TestClient, db_session: Session) -> None:
@@ -67,6 +75,17 @@ def test_create_card_persists_row(client: TestClient, db_session: Session) -> No
     """
     response = client.post("/cards", json={"name": "鈴木一郎", "company": "テスト商事"})
     card_id = response.json()["id"]
+
+    # expire_all() を呼ぶ理由:
+    #     client と db_session は同じ Session を共有しており、
+    #     expire_on_commit=False なので、登録された Card は
+    #     「識別マップ」（セッション内のキャッシュ）に残っている。
+    #     この状態で db_session.get() を呼ぶと、SQL を発行せずに
+    #     メモリ上のオブジェクトが返ってしまい、
+    #     「本当に DB に行があるか」を確かめられない。
+    #     expire_all() で全オブジェクトを期限切れにすると、
+    #     次のアクセスで必ず DB に SELECT が飛ぶ。
+    db_session.expire_all()
 
     # client と db_session は同じトランザクションを共有しているので、
     # API が登録した行をここから読める

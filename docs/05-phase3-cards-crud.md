@@ -8,7 +8,7 @@ Issue ごとに節を追加していきます。
 | Issue | 内容 | 状態 |
 |---|---|---|
 | #6 | 名刺を登録できるようにする（`POST /cards`） | 完了 |
-| #7 | 名刺の一覧と 1 件を取得できるようにする | 未着手 |
+| #7 | 名刺の一覧と 1 件を取得できるようにする | 完了 |
 | #8 | 名刺を編集できるようにする | 未着手 |
 | #9 | 名刺を削除できるようにする | 未着手 |
 | #10 | 氏名・よみ・会社名で検索できるようにする | 未着手 |
@@ -329,6 +329,228 @@ uv run alembic check         # No new upgrade operations detected.
 - **テストは本物の DB に繋ぎ、トランザクションで巻き戻す。** `join_transaction_mode="create_savepoint"` により、アプリのコードを変えずに後片付けできる。
 - **保存されたことは DB を見て確認する。** レスポンスだけでは「返しているだけ」の実装を見逃す。
 
-### 次（Issue #7）
+## Issue #7: 名刺の一覧と 1 件を取得できるようにする
 
-`GET /cards`（一覧・新しい順・ページ分け）と `GET /cards/{id}`（1 件・存在しなければ 404）を実装します。
+`GET /cards`（一覧・新しい順・ページ分け）と `GET /cards/{id}`（1 件・存在しなければ 404）を実装しました。
+
+### 触ったファイル
+
+| ファイル | 変更 |
+|---|---|
+| `app/crud/card.py` | `list_cards()` と `get_card()` を追加 |
+| `app/api/routes/cards.py` | `GET /cards` と `GET /cards/{card_id}` を追加 |
+| `app/api/routes/health.py` | `/health/db` の 503 を OpenAPI に明示（Phase 2 の持ち越し） |
+| `tests/test_cards_read.py` | 新規。12 本 |
+| `tests/test_cards.py` | セルフレビューで見つかった 2 点を修正 |
+
+新しいファイルは増えていません。Phase 2 で層を分けておいたので、「crud に関数を足す → route に関数を足す」だけで済みます。
+
+### 4.1 一覧の並び順 ─ `created_at` だけでは足りない
+
+Issue の完了条件は「`created_at` の降順」ですが、実装では `id` も並べ替えの基準に入れています。
+
+```python
+stmt = (
+    select(Card)
+    .order_by(Card.created_at.desc(), Card.id.desc())
+    .limit(limit)
+    .offset(offset)
+)
+```
+
+理由は、**`created_at` が同じ値になる名刺が普通に存在する**ことです。
+
+`created_at` は `server_default=func.now()` で入りますが、PostgreSQL の `now()` が返すのは「**トランザクションの開始時刻**」です。文が実行された瞬間の時刻ではありません。つまり、1 つのトランザクションで 3 件登録すると、3 件の `created_at` はミリ秒まで完全に同じ値になります。
+
+```sql
+-- 同じトランザクション内なら、何度呼んでも同じ値が返る
+BEGIN;
+SELECT now();  -- 2026-12-08 02:19:59.019428+00
+SELECT now();  -- 2026-12-08 02:19:59.019428+00
+COMMIT;
+```
+
+SQL には「`ORDER BY` で同じ値だった行をどう並べるか」の規定がありません。DB はそのとき都合のよい順で返すので、**実行するたびに順番が変わりえます**。
+
+並び順が安定しないと、ページ分けで次の事故が起きます。
+
+```
+1 ページ目（LIMIT 2 OFFSET 0）… A, B
+2 ページ目（LIMIT 2 OFFSET 2）… B, C   ← B が 2 回出てくる（D が消える）
+```
+
+`LIMIT` / `OFFSET` は「並べた結果の n 件目から」という指定なので、並びが変わると境界がずれます。そこで、**必ず一意に決まる値**である `id` を 2 番目の基準に足して、並び順を一意に確定させます。この追加の基準を tie-breaker（同点の決着をつけるもの）と呼びます。
+
+`id` は連番なので「`id` の降順」は「登録が新しい順」と一致し、`created_at` の意図とも矛盾しません。
+
+テストでは、同じトランザクション内で 3 件登録しても `["3番目", "2番目", "1番目"]` の順で返ることを確認しています。tie-breaker を外すと、このテストは「たまたま通る」状態になります。
+
+### 4.2 ページ分け ─ `LIMIT` / `OFFSET` を選んだ理由と限界
+
+```python
+limit: Annotated[int, Query(ge=1, le=100)] = 50
+offset: Annotated[int, Query(ge=0)] = 0
+```
+
+`Query()` は「この引数はクエリパラメータ（`?limit=10&offset=0`）だ」と明示しつつ、検証条件と説明文を付けるためのものです。`ge` は greater than or equal（以上）、`le` は less than or equal（以下）の略です。
+
+| 指定 | 意図 |
+|---|---|
+| `le=100` | `?limit=1000000` のようなリクエストで DB とメモリに負荷がかかるのを防ぐ |
+| `ge=1` | `limit=0` は「0 件返す」= 意味のないリクエストなので弾く |
+| 既定 `50` | 指定なしで全件返すと、名刺が増えるほど遅くなる |
+
+ここでも**検証コードは書いていません**。条件を外れた値は関数に入る前に 422 で弾かれ、`loc` に `["query", "limit"]` が入ります。
+
+#### `OFFSET` 方式の限界
+
+`OFFSET 10000` は「**先頭から 10000 件読んで捨てる**」という動作なので、ページが深くなるほど遅くなります。件数が増えたら「前回の最後の `id` より小さいものを取る」方式（カーソル方式、keyset pagination）に変える余地があります。
+
+```sql
+-- カーソル方式のイメージ
+SELECT * FROM cards WHERE id < 1234 ORDER BY id DESC LIMIT 50;
+```
+
+今回は社内向けで件数が限られる（名刺が数千件になることはまず無い）ため、実装が単純で「3 ページ目に飛ぶ」もできる `OFFSET` 方式を選びました。**必要になってから変える**判断です。
+
+### 4.3 0 件は 404 ではない
+
+名刺が 1 件もないときの `GET /cards` は、**200 と `[]`** を返します。404 にはしません。
+
+「一覧」という資源（リソース）はいつでも存在していて、その中身が空であるだけです。404 は「指定した資源が存在しない」の意味なので、ここで使うと意味がずれます。
+
+フロント側の都合でも、こちらの方が楽になります。
+
+```ts
+// 常に配列が返るなら、分岐が要らない
+const cards = await getCards();
+cards.map(...)          // 0 件なら何も描画されないだけ
+
+// 404 を返す仕様だと、エラー処理の中で「これは異常ではない」と
+// 判定する分岐が必要になる
+```
+
+一方 `GET /cards/{id}` は、**指定した 1 件が無いなら 404** が正しくなります。同じ「無い」でも、資源の単位が違えば答えも変わります。
+
+### 4.4 404 を OpenAPI に載せる（Phase 2 の持ち越し）
+
+Phase 2 で気づいた問題がここで効いてきます。FastAPI が OpenAPI に自動で載せるのは、**関数の型注釈から分かる範囲だけ**です。
+
+```python
+def get_card(card_id: int, db: DbSession) -> CardRead:
+    ...
+    raise HTTPException(status_code=404, ...)   # ← 型注釈に現れない
+```
+
+`raise` はシグネチャに書かれていないので、何もしないと `/docs` には 200 と 422 しか出ません。フロントは OpenAPI から型を生成するので、「404 がありうる」ことは**仕様として明示**しないと伝わりません。
+
+```python
+@router.get(
+    "/{card_id}",
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "指定した id の名刺が存在しない"},
+    },
+)
+```
+
+同じ理由で、Phase 2 から持ち越していた `/health/db` の 503 もここで書きました。`/openapi.json` に `404` と `503` が載ることはテストで固定してあります（仕様を消してしまったら落ちる）。
+
+### 4.5 404 を投げる場所
+
+`crud.get_card()` は「見つからない」を `None` で返し、404 は route 層で投げます。
+
+```python
+# crud 層（HTTP を知らない）
+def get_card(db: Session, card_id: int) -> Card | None:
+    return db.get(Card, card_id)
+
+# route 層（HTTP の言葉に翻訳する）
+card = crud_card.get_card(db, card_id)
+if card is None:
+    raise HTTPException(status_code=404, detail=f"名刺が見つかりません (id={card_id})")
+```
+
+crud 層で 404 を投げてしまうと、HTTP を通らない呼び出し元（Phase 4 の OCR ワーカーなど）が困ります。ワーカーにとって「見つからない」は 404 ではなく「スキップして次へ」が正しいこともあるためです。**判断を呼び出し側に残す**ために、crud は `None` を返すだけにしています。
+
+`db.get()` を使っているのは、主キーでの 1 件取得に特化したメソッドで、同じセッションで既に読み込んだオブジェクトがあれば SQL を発行せずに返すためです（この性質が、次の 4.6 でテストの穴になりました）。
+
+### 4.6 セルフレビューで見つけた 2 点
+
+PR #36 をマージする前に差分を読み直して、テストの精度に関する問題を 2 つ見つけたので、この PR で直しました。
+
+#### (1) テストが DB のタイムゾーン設定に依存していた
+
+```python
+# 直す前
+assert body["captured_at"] in ("2026-12-08T01:30:00Z", "2026-12-08T01:30:00+00:00")
+```
+
+psycopg は `timestamptz` を「**DB セッションのタイムゾーン設定**」に合わせた値で返します。Docker の PostgreSQL は UTC なので `+00:00` ですが、ローカルに直接入れた PostgreSQL が `Asia/Tokyo` 設定だと `2026-12-08T10:30:00+09:00` が返ります。**同じ瞬間なので動作は正しいのに、テストだけ落ちます**。
+
+```python
+# 直した後（表記ではなく「同じ瞬間か」で比べる）
+assert datetime.fromisoformat(body["captured_at"]) == datetime.fromisoformat(
+    payload["captured_at"]
+)
+```
+
+#### (2) `db_session.get()` が DB を見ていなかった
+
+「DB に行が存在すること」を確認するテストで、`db_session.get(Card, card_id)` を使っていました。しかし API 側と `db_session` は同じ Session で、`expire_on_commit=False` なので、登録された `Card` は**識別マップ**（セッション内のキャッシュ）に残っています。この状態の `get()` は **SQL を発行せず**、メモリ上のオブジェクトを返します。
+
+つまり、「返しているだけで保存していない」実装を見逃す余地が残っていました。
+
+```python
+db_session.expire_all()   # 全オブジェクトを期限切れにする
+card = db_session.get(Card, card_id)   # → 必ず DB に SELECT が飛ぶ
+```
+
+`expire_all()` は「キャッシュを捨てて、次のアクセスで読み直させる」操作です。
+
+### 4.7 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（21 ファイル） |
+| `uv run pytest` | 26 件成功（Issue #6 の 14 件 + 12 件） |
+| `uv run alembic check` | 新しい差分なし（DB の構造は変えていない） |
+
+サーバーを起動して確認した結果です。
+
+```
+GET /cards                      → [(74,"三番目"), (73,"二番目"), (72,"一番目")]  新しい順
+GET /cards?limit=2              → ["三番目", "二番目"]
+GET /cards?limit=2&offset=2     → ["一番目"]                残り 1 件だけ返る
+GET /cards?offset=100           → []                        件数を超えても 200
+GET /cards?limit=101            → 422  loc: ["query","limit"]  type: less_than_equal
+GET /cards/75                   → 200  id・name・created_at を含む 1 件
+GET /cards/999999               → 404  {"detail":"名刺が見つかりません (id=999999)"}
+GET /cards/abc                  → 422  loc: ["path","card_id"]
+```
+
+`/openapi.json` の確認結果です。
+
+```
+/cards     GET  200 → {"type":"array","items":{"$ref":".../CardRead"}}
+                パラメータ limit  (default 50, maximum 100, minimum 1)
+                パラメータ offset (default 0,  minimum 0)
+/cards/{card_id} GET  responses: 200, 404, 422
+/health/db       GET  responses: 200, 503
+```
+
+### 4.8 この Issue で学んだこと
+
+- **`ORDER BY` には一意に決まる基準を必ず含める。** `created_at` は同じ値になりうるので、`id` を足さないとページ分けで重複・取りこぼしが出る。
+- **PostgreSQL の `now()` はトランザクションの開始時刻。** 文の実行時刻ではない。
+- **0 件と「1 件が無い」は別物。** 一覧は 200 と `[]`、詳細は 404。
+- **`raise HTTPException` は OpenAPI に載らない。** `responses=` に書いて初めて仕様になる。
+- **HTTP の判断は route 層に閉じる。** crud は `None` を返すだけにして、呼び出し側に判断を残す。
+- **テストは「環境が変わっても落ちない」形で書く。** 時刻は表記ではなく瞬間で比べる。
+- **ORM のキャッシュに注意する。** `get()` は SQL を発行しないことがあるので、DB を確認したいなら `expire_all()` を挟む。
+
+### 次（Issue #8）
+
+`PATCH /cards/{id}`（部分更新）を実装します。`CardUpdate` スキーマを追加し、「送られた項目だけを更新する」ために `model_dump(exclude_unset=True)` を使います。
+
+残っている検討事項が 1 つあります。`captured_at` に**タイムゾーンなしの値**（`"2026-12-08T10:30:00"`）を送れてしまう点です。この値は DB セッションのタイムゾーン設定で解釈されるため、意図とずれた時刻が保存されえます。「オフセット必須にする」か「ナイーブな値を JST として解釈する」かを決めて、Issue #8 で直します。

@@ -10,6 +10,9 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
     関数を書き換えずに済む。
 """
 
+from collections.abc import Sequence
+
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
@@ -46,3 +49,57 @@ def create_card(db: Session, payload: CardCreate) -> Card:
     db.commit()
     db.refresh(card)
     return card
+
+
+def list_cards(db: Session, *, limit: int = 50, offset: int = 0) -> Sequence[Card]:
+    """名刺を新しい順に取得する。
+
+    SQLAlchemy 2.0 の書き方:
+        select(Card) で SELECT 文を組み立て、db.scalars() で実行する。
+        scalars() は「各行の 1 列目（= Card オブジェクト）」を取り出す。
+        db.execute() だと行がタプルで返るため、Card だけが欲しい場合は
+        scalars() の方が素直に書ける。
+
+    order_by に id を足している理由:
+        created_at は DB の now() で入るが、PostgreSQL の now() は
+        「トランザクションの開始時刻」を返すため、同じトランザクションで
+        登録した複数件はまったく同じ値になる。
+        created_at だけで並べると、その中の順番は DB の都合で決まり、
+        実行ごとに変わりうる。
+
+        並び順が安定しないと、ページ分けで事故が起きる:
+            1 ページ目に出た名刺が 2 ページ目にも出る（重複）
+            どのページにも出てこない名刺ができる（取りこぼし）
+
+        そこで「必ず一意に決まる値」である id を 2 番目の基準に足して、
+        並び順を一意に確定させている（tie-breaker と呼ばれる）。
+
+    LIMIT / OFFSET でページ分けする理由と限界:
+        OFFSET は「先頭から n 件読み飛ばす」指定なので、ページが深くなると
+        読み飛ばす分だけ遅くなる。件数が増えたら「前回の最後の id より小さい
+        ものを取る」方式（カーソル方式）に変える余地がある。
+        今回は社内向けで件数が限られるため、実装が単純な方を選んだ。
+
+    引数の * について:
+        * より後ろはキーワード専用引数になる。
+        list_cards(db, 50, 0) と書けなくなるので、
+        呼び出し側で limit と offset の順番を取り違えられない。
+    """
+    stmt = select(Card).order_by(Card.created_at.desc(), Card.id.desc()).limit(limit).offset(offset)
+    return db.scalars(stmt).all()
+
+
+def get_card(db: Session, card_id: int) -> Card | None:
+    """名刺を 1 件取得する。見つからない場合は None を返す。
+
+    db.get() を使う理由:
+        主キーでの 1 件取得に特化したメソッドで、同じセッション内で
+        すでに読み込んでいるオブジェクトがあれば SQL を発行せずに返す
+        （識別マップによるキャッシュ）。
+
+    404 をここで投げない理由:
+        「見つからない」をどう扱うかは呼び出し側の判断。
+        HTTP なら 404 だが、ワーカーから呼ぶ場合は「スキップして次へ」が
+        正しいこともある。crud 層は HTTP を知らないままにしておく。
+    """
+    return db.get(Card, card_id)

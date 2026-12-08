@@ -5,7 +5,9 @@
     DB 操作は app/crud/card.py に委ねる。
 """
 
-from fastapi import APIRouter, status
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, status
 
 from app.crud import card as crud_card
 from app.db.session import DbSession
@@ -42,4 +44,85 @@ def create_card(payload: CardCreate, db: DbSession) -> CardRead:
         コード上で見えるようにするため。
     """
     card = crud_card.create_card(db, payload)
+    return CardRead.model_validate(card)
+
+
+@router.get("")
+def list_cards(
+    db: DbSession,
+    limit: Annotated[
+        int,
+        Query(
+            ge=1,
+            le=100,
+            description="取得する件数の上限（1〜100）",
+        ),
+    ] = 50,
+    offset: Annotated[
+        int,
+        Query(
+            ge=0,
+            description="読み飛ばす件数。2 ページ目は offset=50 で取得する",
+        ),
+    ] = 0,
+) -> list[CardRead]:
+    """名刺を新しい順（登録日時の降順）に取得する。
+
+    Query を使う理由:
+        引数の型が Pydantic のモデルでも、パスに書いた名前でもない場合、
+        FastAPI は自動的にクエリパラメータ（?limit=10&offset=0）として扱う。
+        Query() を明示するのは、検証の条件と説明文を付けるため。
+
+    ge / le について:
+        ge = greater than or equal（以上）、le = less than or equal（以下）。
+        ここで上限を 100 に制限しているのは、?limit=1000000 のような
+        リクエストで DB とメモリに負荷がかかるのを防ぐため。
+        条件を外れた値は、この関数に入る前に 422 で弾かれる。
+
+    既定値を 50 にしている理由:
+        クライアントが limit を付けずに呼んだ場合に、全件を返すのは危険
+        （名刺が増えるほど遅くなる）。既定で区切っておく。
+
+    戻り値を list[CardRead] にすると:
+        FastAPI が「配列を返す」ことを OpenAPI に記載し、
+        フロントの型生成でも CardRead[] になる。
+    """
+    cards = crud_card.list_cards(db, limit=limit, offset=offset)
+    return [CardRead.model_validate(card) for card in cards]
+
+
+@router.get(
+    "/{card_id}",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "指定した id の名刺が存在しない",
+        },
+    },
+)
+def get_card(card_id: int, db: DbSession) -> CardRead:
+    """名刺を 1 件取得する。
+
+    card_id の取得元:
+        デコレータのパスに書いた "{card_id}" と引数名が一致しているため、
+        FastAPI は URL の一部（パスパラメータ）として扱う。
+        型が int なので、/cards/abc のような URL は 422 で弾かれる。
+
+    404 を自分で投げている理由:
+        crud 層は「見つからない」を None で返す。これを HTTP の言葉
+        （404 Not Found）に翻訳するのは route 層の仕事。
+        raise すると、この行より後ろは実行されない。
+
+    responses に 404 を書いている理由:
+        FastAPI が OpenAPI に自動で載せるのは、関数の型注釈から分かる
+        範囲（200 と 422）だけ。raise HTTPException は型注釈に現れないため、
+        書かないと /docs に 404 が出てこない。
+        フロントは OpenAPI から型を生成するので、
+        「404 がありうる」ことを仕様として明示しておく必要がある。
+    """
+    card = crud_card.get_card(db, card_id)
+    if card is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"名刺が見つかりません (id={card_id})",
+        )
     return CardRead.model_validate(card)
