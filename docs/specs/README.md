@@ -16,7 +16,7 @@
 | [ジョブキュー（Redis + RQ）](./jobs.md) | #21 | 実装済み |
 | [名刺（cards）の API](./cards.md) | #6〜#10、#17、#19 | 実装済み（#19 の変更はレビュー待ち） |
 | [名刺画像のアップロードと取得](./card-image.md) | #19 | レビュー待ち |
-| [会話記録（conversations）](./conversations.md) | #11 | レビュー待ち |
+| [会話記録（conversations）](./conversations.md) | #11、#12 | レビュー待ち |
 
 ## 書き方
 
