@@ -59,6 +59,13 @@ karabinder-backend/
 | 01 | [FastAPI まとめ](docs/01-fastapi.md) | フレームワークの選定理由、Starlette / Pydantic / ASGI、依存性注入、async の使い分け |
 | 02 | [初期構成の設計](docs/02-project-structure.md) | ディレクトリ構成、各層の責務、ツール選定、Phase 分け |
 
+学習ドキュメントの全体の一覧は [docs/README.md](docs/README.md) にあります。
+
+機能ごとの**仕様書**（API の入出力・DB の定義・テストで確かめること）は [docs/specs/](docs/specs/README.md) に置きます。
+Issue に対応する仕様書がある場合は、実装の前に読み、その要件に沿って実装・テスト・レビューを行います。
+
+AI エージェント（Claude Code、Codex など）向けの指示は [AGENTS.md](AGENTS.md) にあります。
+
 ---
 
 ## 前提条件

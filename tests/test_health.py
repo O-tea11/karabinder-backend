@@ -41,6 +41,8 @@ def test_health_reflects_overridden_settings() -> None:
     app.dependency_overrides[get_settings] = lambda: Settings(
         app_name="テスト用アプリ",
         environment="staging",
+        # local 以外では既定の署名鍵を使えないため、明示的に渡す（docs/specs/auth.md AUTH-18）
+        jwt_secret_key="x" * 32,
     )
 
     with TestClient(app) as client:

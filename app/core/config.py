@@ -11,10 +11,15 @@
 """
 
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# ローカル開発とテストのためだけの JWT 署名鍵。
+# 鍵を用意しなくても手元で動かせるようにするための値で、秘密ではない（リポジトリに載っている）。
+# local 以外の環境でこの値のまま起動しようとすると、Settings の検証で止まる（AUTH-18）。
+DEFAULT_JWT_SECRET_KEY = "local-development-only-jwt-secret-key-do-not-use-in-production"
 
 
 class Settings(BaseSettings):
@@ -37,6 +42,10 @@ class Settings(BaseSettings):
         # "forbid" にすると未知のキーでエラーになるが、ワーカー用の設定などを
         # 同じ .env に同居させたいため ignore にしている
         extra="ignore",
+        # 空の値（JWT_SECRET_KEY= のように = の後ろが空）を「未設定」として扱い、既定値を使う。
+        # .env.example には秘密の値を書かず、キー名だけを置いている。
+        # それをコピーしただけの .env で、空文字が設定されて検証エラーになるのを防ぐ
+        env_ignore_empty=True,
     )
 
     app_name: str = "Karabinder API"
@@ -73,6 +82,40 @@ class Settings(BaseSettings):
     #   ローカルでは動く。本番では必ず環境変数 DATABASE_URL で上書きする
     #   （パスワードをリポジトリに置かないため）。
     database_url: str = "postgresql+psycopg://karabinder:karabinder@localhost:5432/karabinder"
+
+    # アクセストークン（JWT）の署名鍵。仕様は docs/specs/auth.md §7。
+    #
+    # この鍵が漏れると、誰でも好きなユーザーのトークンを作れてしまう。
+    # 本番では `openssl rand -hex 32` などで作った値を環境変数で渡す。
+    #
+    # min_length=32 の理由:
+    #   HS256 の鍵は 256 ビット（32 バイト）以上が求められる（RFC 7518 §3.2）。
+    #   短い鍵は総当たりで当てられる。
+    jwt_secret_key: str = Field(default=DEFAULT_JWT_SECRET_KEY, min_length=32)
+
+    # アクセストークンの有効期限（分）。既定は 7 日。
+    # 期限を長くした理由と、そのトレードオフは docs/06-auth.md §4.6。
+    # 上限を 30 日にしているのは、設定ミスで「事実上無期限」のトークンを出さないため
+    access_token_expire_minutes: int = Field(default=60 * 24 * 7, ge=1, le=60 * 24 * 30)
+
+    @model_validator(mode="after")
+    def _forbid_default_secret_key_outside_local(self) -> Self:
+        """local 以外の環境で、既定の署名鍵のまま起動させない（AUTH-18）。
+
+        なぜ model_validator なのか:
+            「environment が local 以外なら」という、2 つのフィールドにまたがる条件を
+            確かめる必要がある。1 つのフィールドだけを見る field_validator では書けない。
+            mode="after" にすると、各フィールドの型の検証が終わった後に呼ばれる。
+
+        ここで例外を出すと、Settings() を作る時点（＝アプリの起動時）で止まる。
+        本番で「既定の鍵のまま動いていた」という事故を、動き出す前に防げる。
+        """
+        if self.environment != "local" and self.jwt_secret_key == DEFAULT_JWT_SECRET_KEY:
+            raise ValueError(
+                "JWT_SECRET_KEY が既定値のままです。"
+                "local 以外の環境では `openssl rand -hex 32` などで作った値を設定してください。"
+            )
+        return self
 
 
 @lru_cache
