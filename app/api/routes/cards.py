@@ -3,6 +3,11 @@
 このファイルが扱うのは HTTP のことだけ:
     URL とメソッドの対応、ステータスコードの選択、入出力のスキーマ。
     DB 操作は app/crud/card.py に委ねる。
+
+すべてのエンドポイントがログイン必須（docs/specs/cards.md 第 10 章）:
+    各関数の引数の `user: CurrentUser` がトークンを検証し、未ログインなら
+    関数が呼ばれる前に 401 になる（app/api/deps.py）。
+    crud には owner_id=user.id を渡し、ログイン中のユーザーの名刺だけを扱う。
 """
 
 from typing import Annotated
@@ -10,6 +15,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.api.deps import CurrentUser
 from app.crud import card as crud_card
 from app.db.session import DbSession
 from app.schemas.card import CardCreate, CardRead, CardUpdate
@@ -36,12 +42,13 @@ def _card_not_found(card_id: int) -> HTTPException:
     """
     return HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,
+        # 他人の名刺でも同じ文面にする（存在自体を知らせない。CARD-47）
         detail=f"名刺が見つかりません (id={card_id})",
     )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def create_card(payload: CardCreate, db: DbSession) -> CardRead:
+def create_card(payload: CardCreate, user: CurrentUser, db: DbSession) -> CardRead:
     """名刺を登録する。
 
     引数の型で、値の取得元が決まる:
@@ -64,12 +71,13 @@ def create_card(payload: CardCreate, db: DbSession) -> CardRead:
         「DB のモデルから API のスキーマへ変換している」ことを
         コード上で見えるようにするため。
     """
-    card = crud_card.create_card(db, payload)
+    card = crud_card.create_card(db, payload, owner_id=user.id)
     return CardRead.model_validate(card)
 
 
 @router.get("")
 def list_cards(
+    user: CurrentUser,
     db: DbSession,
     q: Annotated[
         str | None,
@@ -138,7 +146,7 @@ def list_cards(
         「空文字を含む名刺を探している」ではない。
         空白だけの入力も同じ扱いにする（仕様書 CARD-24）。
     """
-    cards = crud_card.list_cards(db, q=q, limit=limit, offset=offset)
+    cards = crud_card.list_cards(db, owner_id=user.id, q=q, limit=limit, offset=offset)
     return [CardRead.model_validate(card) for card in cards]
 
 
@@ -146,11 +154,11 @@ def list_cards(
     "/{card_id}",
     responses={
         status.HTTP_404_NOT_FOUND: {
-            "description": "指定した id の名刺が存在しない",
+            "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
         },
     },
 )
-def get_card(card_id: int, db: DbSession) -> CardRead:
+def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardRead:
     """名刺を 1 件取得する。
 
     card_id の取得元:
@@ -170,7 +178,7 @@ def get_card(card_id: int, db: DbSession) -> CardRead:
         フロントは OpenAPI から型を生成するので、
         「404 がありうる」ことを仕様として明示しておく必要がある。
     """
-    card = crud_card.get_card(db, card_id)
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
     if card is None:
         raise _card_not_found(card_id)
     return CardRead.model_validate(card)
@@ -180,11 +188,11 @@ def get_card(card_id: int, db: DbSession) -> CardRead:
     "/{card_id}",
     responses={
         status.HTTP_404_NOT_FOUND: {
-            "description": "指定した id の名刺が存在しない",
+            "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
         },
     },
 )
-def update_card(card_id: int, payload: CardUpdate, db: DbSession) -> CardRead:
+def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSession) -> CardRead:
     """名刺の一部を更新する。
 
     更新できる項目:
@@ -209,7 +217,7 @@ def update_card(card_id: int, payload: CardUpdate, db: DbSession) -> CardRead:
         PATCH で新規作成（upsert）もできる設計にすると、
         id の指定ミスで知らないうちに名刺が増えてしまう。
     """
-    card = crud_card.get_card(db, card_id)
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
     if card is None:
         raise _card_not_found(card_id)
 
@@ -231,11 +239,11 @@ def update_card(card_id: int, payload: CardUpdate, db: DbSession) -> CardRead:
     status_code=status.HTTP_204_NO_CONTENT,
     responses={
         status.HTTP_404_NOT_FOUND: {
-            "description": "指定した id の名刺が存在しない",
+            "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
         },
     },
 )
-def delete_card(card_id: int, db: DbSession) -> None:
+def delete_card(card_id: int, user: CurrentUser, db: DbSession) -> None:
     """名刺を削除する。
 
     204 No Content を返す理由:
@@ -271,7 +279,7 @@ def delete_card(card_id: int, db: DbSession) -> None:
         ON DELETE CASCADE を付けるか、先に会話記録を消すかを
         そのときの Issue で決める。
     """
-    card = crud_card.get_card(db, card_id)
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
     if card is None:
         raise _card_not_found(card_id)
 

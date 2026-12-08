@@ -13,6 +13,7 @@
 | 06 | [ユーザー登録とログイン（認証）](./06-auth.md) | パスワードのハッシュ化（Argon2id）、JWT、OAuth2 のフォーム形式、`get_current_user`、攻撃者にヒントを与えない工夫 |
 | 07 | [オブジェクトストレージ（S3 互換）](./07-storage.md) | オブジェクトストレージの考え方、S3 互換、RustFS を選んだ理由（MinIO のメンテナンス終了）、boto3、テスト用バケット |
 | 08 | [ジョブキュー（Redis + RQ）](./08-job-queue.md) | 重い処理を API から切り離す理由、キューの仕組み、RQ と Redis の選定、SimpleWorker を選んだ理由、ジョブの状態と TTL |
+| 09 | [認可：自分の名刺だけを扱う](./09-authorization.md) | 認証と認可の違い、IDOR、持ち主を SQL の条件で絞る理由、他人のものに 404、Mass Assignment、外部キーと ON DELETE、既存データのマイグレーション |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 

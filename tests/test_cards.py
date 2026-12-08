@@ -14,9 +14,9 @@ from sqlalchemy.orm import Session
 from app.models.card import Card
 
 
-def test_create_card_with_name_only(client: TestClient) -> None:
+def test_create_card_with_name_only(auth_client: TestClient) -> None:
     """氏名だけで登録でき、201 と登録結果が返ること。"""
-    response = client.post("/cards", json={"name": "山田太郎"})
+    response = auth_client.post("/cards", json={"name": "山田太郎"})
 
     assert response.status_code == 201
 
@@ -31,7 +31,7 @@ def test_create_card_with_name_only(client: TestClient) -> None:
     assert body["captured_at"] is None
 
 
-def test_create_card_with_all_fields(client: TestClient) -> None:
+def test_create_card_with_all_fields(auth_client: TestClient) -> None:
     """全項目を送ったときに、そのまま保存されて返ること。"""
     payload = {
         "name": "佐藤花子",
@@ -46,7 +46,7 @@ def test_create_card_with_all_fields(client: TestClient) -> None:
         "captured_at": "2026-12-08T10:30:00+09:00",
     }
 
-    response = client.post("/cards", json=payload)
+    response = auth_client.post("/cards", json=payload)
 
     assert response.status_code == 201
 
@@ -66,18 +66,18 @@ def test_create_card_with_all_fields(client: TestClient) -> None:
     )
 
 
-def test_create_card_persists_row(client: TestClient, db_session: Session) -> None:
+def test_create_card_persists_row(auth_client: TestClient, db_session: Session) -> None:
     """API 経由の登録が、実際に DB の行として存在すること。
 
     レスポンスの JSON だけを見ていると、「返しているだけで保存されていない」
     実装でもテストが通ってしまう。DB を直接確認することで、
     INSERT と commit が行われていることまで検証する。
     """
-    response = client.post("/cards", json={"name": "鈴木一郎", "company": "テスト商事"})
+    response = auth_client.post("/cards", json={"name": "鈴木一郎", "company": "テスト商事"})
     card_id = response.json()["id"]
 
     # expire_all() を呼ぶ理由:
-    #     client と db_session は同じ Session を共有しており、
+    #     auth_client と db_session は同じ Session を共有しており、
     #     expire_on_commit=False なので、登録された Card は
     #     「識別マップ」（セッション内のキャッシュ）に残っている。
     #     この状態で db_session.get() を呼ぶと、SQL を発行せずに
@@ -87,7 +87,7 @@ def test_create_card_persists_row(client: TestClient, db_session: Session) -> No
     #     次のアクセスで必ず DB に SELECT が飛ぶ。
     db_session.expire_all()
 
-    # client と db_session は同じトランザクションを共有しているので、
+    # auth_client と db_session は同じトランザクションを共有しているので、
     # API が登録した行をここから読める
     card = db_session.get(Card, card_id)
 
@@ -100,54 +100,54 @@ def test_create_card_persists_row(client: TestClient, db_session: Session) -> No
     assert len(cards) == 1
 
 
-def test_create_card_without_name_returns_422(client: TestClient) -> None:
+def test_create_card_without_name_returns_422(auth_client: TestClient) -> None:
     """氏名を送らない場合は 422 が返ること。"""
-    response = client.post("/cards", json={"company": "株式会社サンプル"})
+    response = auth_client.post("/cards", json={"company": "株式会社サンプル"})
 
     assert response.status_code == 422
     # どの項目が問題かが分かる形で返る（FastAPI が自動で組み立てる）
     assert response.json()["detail"][0]["loc"] == ["body", "name"]
 
 
-def test_create_card_with_empty_name_returns_422(client: TestClient) -> None:
+def test_create_card_with_empty_name_returns_422(auth_client: TestClient) -> None:
     """氏名が空文字の場合は 422 が返ること（min_length=1 による検証）。"""
-    response = client.post("/cards", json={"name": ""})
+    response = auth_client.post("/cards", json={"name": ""})
 
     assert response.status_code == 422
 
 
-def test_create_card_with_whitespace_name_returns_422(client: TestClient) -> None:
+def test_create_card_with_whitespace_name_returns_422(auth_client: TestClient) -> None:
     """氏名が空白だけの場合も 422 が返ること。
 
     str_strip_whitespace=True により前後の空白が取り除かれ、
     結果が空文字になるため min_length=1 で弾かれる。
     """
-    response = client.post("/cards", json={"name": "   "})
+    response = auth_client.post("/cards", json={"name": "   "})
 
     assert response.status_code == 422
 
 
-def test_create_card_with_too_long_name_returns_422(client: TestClient) -> None:
+def test_create_card_with_too_long_name_returns_422(auth_client: TestClient) -> None:
     """氏名が 255 文字を超える場合は 422 が返ること。
 
     DB の列は String(255) なので、ここで弾かないと INSERT で失敗し、
     クライアントには原因の分からない 500 が返ってしまう。
     """
-    response = client.post("/cards", json={"name": "あ" * 256})
+    response = auth_client.post("/cards", json={"name": "あ" * 256})
 
     assert response.status_code == 422
 
     # 255 文字ちょうどは通ること（境界値の確認）
-    ok_response = client.post("/cards", json={"name": "あ" * 255})
+    ok_response = auth_client.post("/cards", json={"name": "あ" * 255})
     assert ok_response.status_code == 201
 
 
-def test_create_card_strips_whitespace(client: TestClient) -> None:
+def test_create_card_strips_whitespace(auth_client: TestClient) -> None:
     """前後の空白が取り除かれて保存されること。
 
     OCR の結果には余分な空白が混ざりやすいため、入口で整えている。
     """
-    response = client.post("/cards", json={"name": "  山田太郎  ", "company": " サンプル社 "})
+    response = auth_client.post("/cards", json={"name": "  山田太郎  ", "company": " サンプル社 "})
 
     assert response.status_code == 201
     body = response.json()
@@ -155,9 +155,9 @@ def test_create_card_strips_whitespace(client: TestClient) -> None:
     assert body["company"] == "サンプル社"
 
 
-def test_openapi_contains_cards_post(client: TestClient) -> None:
+def test_openapi_contains_cards_post(auth_client: TestClient) -> None:
     """OpenAPI 仕様に POST /cards が載っていること（フロントの型生成の前提）。"""
-    schema = client.get("/openapi.json").json()
+    schema = auth_client.get("/openapi.json").json()
 
     assert "/cards" in schema["paths"]
     assert "post" in schema["paths"]["/cards"]
@@ -167,7 +167,7 @@ def test_openapi_contains_cards_post(client: TestClient) -> None:
     assert "CardRead" in schema["components"]["schemas"]
 
 
-def test_create_card_rejects_naive_captured_at(client: TestClient) -> None:
+def test_create_card_rejects_naive_captured_at(auth_client: TestClient) -> None:
     """captured_at にタイムゾーンのない値を送ると 422 が返ること。
 
     なぜ弾くのか:
@@ -180,7 +180,7 @@ def test_create_card_rejects_naive_captured_at(client: TestClient) -> None:
         サーバーが勝手に解釈するより、送る側にタイムゾーンを
         明示させる方が事故が起きない（AwareDatetime による検証）。
     """
-    response = client.post(
+    response = auth_client.post(
         "/cards",
         json={"name": "山田太郎", "captured_at": "2026-12-08T10:30:00"},
     )
@@ -191,13 +191,13 @@ def test_create_card_rejects_naive_captured_at(client: TestClient) -> None:
     assert "timezone" in detail["msg"].lower()
 
 
-def test_create_card_accepts_utc_captured_at(client: TestClient) -> None:
+def test_create_card_accepts_utc_captured_at(auth_client: TestClient) -> None:
     """末尾 Z（UTC）の形式も受け付けること。
 
     フロント（JS）の new Date().toISOString() は Z 付きを返すので、
     この形式が通ることが実運用の前提になる。
     """
-    response = client.post(
+    response = auth_client.post(
         "/cards",
         json={"name": "山田太郎", "captured_at": "2026-12-08T01:30:00Z"},
     )

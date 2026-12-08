@@ -151,6 +151,9 @@ uv run fastapi dev app/main.py
 | http://localhost:8000/docs | Swagger UI。ブラウザから API を試せる |
 | http://localhost:8000/openapi.json | OpenAPI 仕様（フロントの型生成に使う） |
 
+名刺の API（`/cards`）はログインが必要で、ログイン中のユーザーの名刺だけを扱います。
+`/docs` で試すときは、`POST /auth/register` でユーザーを作り、右上の **Authorize** ボタンからそのメールアドレスとパスワードでログインしてください。
+
 ### 6. worker を起動する（ジョブを動かすとき）
 
 OCR や文字起こしのような時間のかかる処理は、API とは別のプロセス（worker）が実行します。

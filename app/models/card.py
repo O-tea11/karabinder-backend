@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, String, func
+from sqlalchemy import DateTime, ForeignKey, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -31,6 +31,19 @@ class Card(Base):
 
     # 主キー。整数の自動採番（PostgreSQL では identity 列になる）
     id: Mapped[int] = mapped_column(primary_key=True)
+
+    # 持ち主（この名刺を登録したユーザー）。仕様は docs/specs/cards.md 第 10 章、
+    # 理由は docs/09-authorization.md。
+    #
+    # ForeignKey で users.id への外部キーにする。存在しないユーザーの ID は DB が拒否する。
+    # ondelete="CASCADE": ユーザーを消すと、その名刺も DB が消す（§6）。
+    #   アカウント削除の処理で名刺の削除を書き忘れても、持ち主のいない名刺が残らない。
+    # index=True: 一覧は毎回 owner_id で絞り込むため。PostgreSQL は外部キーの列に
+    #   自動ではインデックスを作らない（§6.1）
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
 
     # 氏名。index=True にすると名前での検索が速くなる。
     # String(255) の長さ指定は PostgreSQL では性能に影響しないが、
