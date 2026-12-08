@@ -165,3 +165,44 @@ def test_openapi_contains_cards_post(client: TestClient) -> None:
     assert "201" in schema["paths"]["/cards"]["post"]["responses"]
     assert "CardCreate" in schema["components"]["schemas"]
     assert "CardRead" in schema["components"]["schemas"]
+
+
+def test_create_card_rejects_naive_captured_at(client: TestClient) -> None:
+    """captured_at にタイムゾーンのない値を送ると 422 が返ること。
+
+    なぜ弾くのか:
+        "2026-12-08T10:30:00" は「どの地域の 10:30 か」が決まっていない。
+        この値を timestamptz の列に入れると、PostgreSQL は
+        DB セッションのタイムゾーン設定で解釈する。
+        設定が UTC なら 10:30 UTC（= 19:30 JST）として保存され、
+        「10:30 JST のつもり」から 9 時間ずれる。
+
+        サーバーが勝手に解釈するより、送る側にタイムゾーンを
+        明示させる方が事故が起きない（AwareDatetime による検証）。
+    """
+    response = client.post(
+        "/cards",
+        json={"name": "山田太郎", "captured_at": "2026-12-08T10:30:00"},
+    )
+
+    assert response.status_code == 422
+    detail = response.json()["detail"][0]
+    assert detail["loc"] == ["body", "captured_at"]
+    assert "timezone" in detail["msg"].lower()
+
+
+def test_create_card_accepts_utc_captured_at(client: TestClient) -> None:
+    """末尾 Z（UTC）の形式も受け付けること。
+
+    フロント（JS）の new Date().toISOString() は Z 付きを返すので、
+    この形式が通ることが実運用の前提になる。
+    """
+    response = client.post(
+        "/cards",
+        json={"name": "山田太郎", "captured_at": "2026-12-08T01:30:00Z"},
+    )
+
+    assert response.status_code == 201
+    assert datetime.fromisoformat(response.json()["captured_at"]) == datetime.fromisoformat(
+        "2026-12-08T01:30:00+00:00"
+    )

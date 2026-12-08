@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
-from app.schemas.card import CardCreate
+from app.schemas.card import CardCreate, CardUpdate
 
 
 def create_card(db: Session, payload: CardCreate) -> Card:
@@ -103,3 +103,46 @@ def get_card(db: Session, card_id: int) -> Card | None:
         正しいこともある。crud 層は HTTP を知らないままにしておく。
     """
     return db.get(Card, card_id)
+
+
+def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
+    """名刺の一部を更新する。
+
+    exclude_unset=True が要点:
+        model_dump() は既定で全項目を返すため、送られなかった項目も
+        None として含まれてしまう。それをそのまま代入すると、
+        「一部の項目だけ直したいのに、送らなかった項目まで空になる」
+        ことになる。
+
+            model_dump()                   → 10 項目すべて（未指定は None）
+            model_dump(exclude_unset=True)  → 実際に送られた項目だけ
+
+        Pydantic は「値が渡されたかどうか」を覚えているので、
+        既定値の None と「null を明示的に送った」を区別できる。
+
+    setattr を使う理由:
+        項目名は実行時に決まる（どれが送られたかはリクエスト次第）ため、
+        card.company = ... のようには書けない。
+        setattr(card, "company", 値) で「名前を文字列で指定した代入」を行う。
+        項目を追加してもこの関数を書き換えなくてよい。
+
+    db.add が不要な理由:
+        card は db.get() で取得した「このセッションが管理しているオブジェクト」。
+        属性を書き換えると SQLAlchemy が変更を検知し、commit 時に
+        UPDATE 文を自動で発行する（変更追跡と呼ばれる仕組み）。
+        新規作成の add とは違い、改めて登録する必要はない。
+
+    何も送られなかった場合:
+        更新する項目がないため、SQLAlchemy は UPDATE 文を発行しない。
+        結果として updated_at も変わらない（無意味な更新を避けられる）。
+
+    updated_at について:
+        models 側で onupdate=func.now() を指定しているため、
+        UPDATE 文に updated_at = now() が自動で含まれる。
+        route や crud で現在時刻を代入する必要はない。
+    """
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(card, field, value)
+    db.commit()
+    db.refresh(card)
+    return card

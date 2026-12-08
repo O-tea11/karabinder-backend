@@ -9,7 +9,7 @@ Issue ごとに節を追加していきます。
 |---|---|---|
 | #6 | 名刺を登録できるようにする（`POST /cards`） | 完了 |
 | #7 | 名刺の一覧と 1 件を取得できるようにする | 完了 |
-| #8 | 名刺を編集できるようにする | 未着手 |
+| #8 | 名刺を編集できるようにする | 完了 |
 | #9 | 名刺を削除できるようにする | 未着手 |
 | #10 | 氏名・よみ・会社名で検索できるようにする | 未着手 |
 
@@ -549,8 +549,207 @@ GET /cards/abc                  → 422  loc: ["path","card_id"]
 - **テストは「環境が変わっても落ちない」形で書く。** 時刻は表記ではなく瞬間で比べる。
 - **ORM のキャッシュに注意する。** `get()` は SQL を発行しないことがあるので、DB を確認したいなら `expire_all()` を挟む。
 
-### 次（Issue #8）
+## Issue #8: 名刺を編集できるようにする
 
-`PATCH /cards/{id}`（部分更新）を実装します。`CardUpdate` スキーマを追加し、「送られた項目だけを更新する」ために `model_dump(exclude_unset=True)` を使います。
+`PATCH /cards/{id}` を実装し、持ち越していた `captured_at` のタイムゾーン問題も直しました。
 
-残っている検討事項が 1 つあります。`captured_at` に**タイムゾーンなしの値**（`"2026-12-08T10:30:00"`）を送れてしまう点です。この値は DB セッションのタイムゾーン設定で解釈されるため、意図とずれた時刻が保存されえます。「オフセット必須にする」か「ナイーブな値を JST として解釈する」かを決めて、Issue #8 で直します。
+### 触ったファイル
+
+| ファイル | 変更 |
+|---|---|
+| `app/schemas/card.py` | `CardUpdate` を追加。`captured_at` を `AwareDatetime` に変更 |
+| `app/crud/card.py` | `update_card()` を追加 |
+| `app/api/routes/cards.py` | `PATCH /cards/{card_id}` を追加 |
+| `tests/test_cards_update.py` | 新規。13 本 |
+| `tests/test_cards.py` | タイムゾーンなしの値を弾くテストを追加 |
+
+### 5.1 PUT ではなく PATCH
+
+| メソッド | 意味 | 送らなかった項目 |
+|---|---|---|
+| `PUT` | 送った内容で資源を**置き換える** | 空になる（本来の挙動） |
+| `PATCH` | 送った項目だけを**変える** | そのまま |
+
+区別しているのは「**何を編集できるか**」ではなく「**送らなかった項目がどうなるか**」です。`CardUpdate` は全 10 項目が任意なので、どちらのメソッドでも編集できる項目は同じです。
+
+たとえば「OCR が間違えた会社名と部署を直したい（残りの 8 項目は変えたくない）」場合を比べます。
+
+| | `PATCH`（採用） | `PUT`（本来の意味） |
+|---|---|---|
+| 送るもの | 変えたい 2 項目だけ | 全 10 項目（変えない 8 項目も送り直す） |
+| 送らなかった項目 | そのまま残る | 空になる |
+| 送り忘れたとき | 何も起きない | その項目が消える |
+
+名刺の編集で欲しいのは「**変えたい項目だけ送れば、残りはそのまま**」なので `PATCH` です。1 項目しか変えられないという意味ではなく、氏名だけ・連絡先 2 項目だけ・全項目まとめて、のように好きな組み合わせで送れます（`test_update_with_multiple_fields` で確認）。
+
+フロント側の都合でも差が出ます。`PUT` で全項目を送り直す方式だと、2 人が同じ名刺を同時に編集したとき、後から保存した人の画面の内容で全項目が上書きされます。変更した欄だけ送れば、衝突する範囲が狭くなります。
+
+### 5.2 PATCH の核心 ─ 「省略」と「null」を区別する
+
+PATCH では、同じ「値が無い」ように見える 3 つを区別しなければなりません。
+
+| リクエスト | 意味 |
+|---|---|
+| `{"company": "新しい会社"}` | 会社名を更新する |
+| `{}` | 何も更新しない（会社名は変えない） |
+| `{"company": null}` | 会社名を**消す** |
+
+これを可能にしているのが `model_dump(exclude_unset=True)` です。
+
+```python
+for field, value in payload.model_dump(exclude_unset=True).items():
+    setattr(card, field, value)
+```
+
+Pydantic は「**その項目に値が渡されたか**」を覚えています。
+
+```python
+CardUpdate(company="新しい会社").model_dump()
+# → 10 項目すべて（送っていない項目も None で含まれる）
+
+CardUpdate(company="新しい会社").model_dump(exclude_unset=True)
+# → {"company": "新しい会社"}  送られた項目だけ
+```
+
+`exclude_unset=True` を忘れると、**会社名を直したいだけなのに他の 9 項目が全部空になります**。既定値の `None` と「明示的に送られた `null`」が区別できなくなるからです。テストの `test_update_only_sent_field` がこれを検出します。
+
+#### `setattr` を使う理由
+
+どの項目が送られてくるかは実行時にしか分からないので、`card.company = ...` のようには書けません。`setattr(card, "company", 値)`（名前を文字列で指定する代入）にしておけば、将来項目が増えてもこの関数は書き換え不要です。
+
+#### `db.add` が要らない理由
+
+`card` は `db.get()` で取得した「このセッションが管理しているオブジェクト」です。属性を書き換えると SQLAlchemy が変更を検知し、`commit` 時に `UPDATE` 文を自動で発行します（**変更追跡**）。新規作成の `db.add` とは違い、改めて登録する必要はありません。
+
+何も送られなかった場合（`{}`）は変更が無いので、SQLAlchemy は `UPDATE` 文を発行しません。無意味な更新が DB に飛ばないようになっています。
+
+### 5.3 `CardUpdate` を `CardBase` から継承しなかった理由
+
+`CardBase` の氏名は必須（`name: str`）なので、継承すると「氏名を送らない編集」ができなくなります。編集では全項目が任意でなければならないため、別に定義しました。
+
+項目の定義が二重になりますが、**PATCH は「省略できる」という点で作成とは性質が違う**ので、分けた方が意図が伝わります。
+
+#### 氏名だけ `null` を拒否する
+
+`cards` テーブルの `name` は NOT NULL です。他の項目は NULL 許可なので「`null` を送って消す」が成り立ちますが、氏名を `null` にすると `UPDATE` が失敗し、原因の分からない 500 になります。
+
+これは**型注釈では表せません**。`name: str | None` と書くと、Pydantic は `null` を正しい値として受け付けます。「省略はできるが `null` は駄目」という条件なので、`field_validator` で明示的に弾きました。
+
+```python
+@field_validator("name")
+@classmethod
+def name_must_not_be_null(cls, value: str | None) -> str | None:
+    if value is None:
+        raise ValueError("氏名は空にできません（項目ごと省略してください）")
+    return value
+```
+
+`field_validator` は `Field()` の条件（`min_length` など）では表せない検証を書く仕組みです。`HTTPException` ではなく `ValueError` を投げるのがポイントで、Pydantic が検証エラーとして集約し、FastAPI が他の 422 と同じ形の JSON に変換してくれます。
+
+```
+{"name": ""}    → 422  "String should have at least 1 character"
+{"name": null}  → 422  "Value error, 氏名は空にできません（項目ごと省略してください）"
+```
+
+### 5.4 `captured_at` をタイムゾーン必須にした（方針 A）
+
+Issue #7 から持ち越していた問題です。型を `datetime` にしていたため、オフセットのない値が通っていました。
+
+```
+"2026-12-08T10:30:00"   ← どの地域の 10:30 か決まっていない
+```
+
+この値を `timestamptz` の列に入れると、PostgreSQL は **DB セッションのタイムゾーン設定**で解釈します。設定が UTC なら 10:30 UTC（= 19:30 JST）として保存され、「10:30 JST のつもり」から 9 時間ずれます。Phase 4 で会話記録を日付で紐づけるので、ここがずれると実害が出ます。
+
+採った方針は「**オフセットを必須にして、曖昧な値は 422 で弾く**」です。Pydantic の `AwareDatetime` 型に変えるだけで実現できます。
+
+```python
+from pydantic import AwareDatetime
+
+captured_at: AwareDatetime | None = Field(default=None, ...)
+```
+
+```
+"2026-12-08T10:30:00+09:00" → 201  （01:30Z として保存。同じ瞬間）
+"2026-12-08T01:30:00Z"      → 201  （JS の toISOString() の形式）
+"2026-12-08T10:30:00"       → 422  "Input should have timezone info"
+```
+
+**「サーバーが勝手に JST と解釈する」方式を選ばなかった理由**は、その前提がコードの中に隠れることです。送る側に明示させれば、ずれが起きたときに「どちらが間違えたか」がリクエストを見れば分かります。フロントは `new Date().toISOString()` が `Z` 付きを返すので、負担はありません。
+
+#### 注意：OpenAPI では表現できない
+
+生成される仕様は `{"type": "string", "format": "date-time"}` までで、「オフセット必須」は JSON Schema に表せません。つまりフロントの型は `string` のままで、**この制約は実行時の 422 としてしか現れません**。そのため `description` に明記し、テストで固定してあります。
+
+### 5.5 `updated_at` の確認で分かったこと
+
+`updated_at` は `onupdate=func.now()` を指定してあるので、`UPDATE` 文に `updated_at = now()` が自動で含まれます。route や crud で現在時刻を代入する必要はありません。
+
+ただし、**テストの中では `created_at` と同じ値になります**。Issue #7 で扱った「PostgreSQL の `now()` はトランザクションの開始時刻を返す」という性質のためです。テストは登録と編集を同じトランザクションで行うので、両者が一致します。
+
+```python
+# これは通らない（テストの中では等しい）
+assert updated_at > created_at
+```
+
+そこでテストでは、`updated_at` を**意図的に過去の値（2020-01-01）に書き換えてから編集し、それが上書きされること**を確認しています。`onupdate` を消すと過去の値が残るので、テストが落ちます。
+
+実際のサーバーではリクエストごとにトランザクションが分かれるので、素直に後の時刻になります（手動確認）。
+
+```
+登録直後   created 2026-12-08T02:39:27.813954Z
+           updated 2026-12-08T02:39:27.813954Z
+PATCH 後   created 2026-12-08T02:39:27.813954Z   ← 変わらない
+           updated 2026-12-08T02:39:28.860803Z   ← 1 秒後に更新された
+```
+
+「テストが通る書き方」に寄せて `>=` で妥協せず、**何を保証したいのか**（`UPDATE` 文に `updated_at` が含まれること）に合わせてテストを設計し直した、という例です。
+
+### 5.6 存在しない id に PATCH したら 404
+
+`PATCH /cards/999999` は 404 を返し、新規作成はしません。PATCH で作成もできる設計（upsert）にすると、**id の指定ミスで知らないうちに名刺が増えます**。編集は「既にあるものを直す」操作に限定しました。
+
+### 5.7 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（21 ファイル） |
+| `uv run pytest` | 41 件成功（#6 の 16 件 + #7 の 12 件 + #8 の 13 件） |
+| `uv run alembic check` | 新しい差分なし（DB の構造は変えていない） |
+
+サーバーを起動して確認した結果です。
+
+```
+PATCH {"company":"新しい会社"}        → 200  company だけ変わり、name・job_title・captured_at は元のまま
+                                            updated_at は created_at より後になる
+PATCH {}                              → 200  何も変わらない（UPDATE 文が発行されない）
+PATCH {"company":null}                → 200  company が null になる（name は消えない）
+PATCH {"name":""}                     → 422  loc ["body","name"]  String should have at least 1 character
+PATCH {"name":null}                   → 422  loc ["body","name"]  氏名は空にできません
+PATCH {"captured_at":"...T10:30:00"}  → 422  loc ["body","captured_at"]  Input should have timezone info
+PATCH /cards/999999                   → 404
+POST  {"captured_at":"...T10:30:00"}  → 422  type: timezone_aware
+```
+
+`/openapi.json` の確認結果です。
+
+```
+/cards/{card_id} PATCH  requestBody → #/components/schemas/CardUpdate
+                        responses: 200, 404, 422
+CardUpdate              required なし（全項目任意）
+```
+
+### 5.8 この Issue で学んだこと
+
+- **PATCH では「省略」と「null」を区別する。** `model_dump(exclude_unset=True)` が無いと他の項目が消える。
+- **型注釈で表せない条件は `field_validator` で書く。** 「省略可だが null は不可」は型にできない。
+- **`ValueError` を投げれば他の検証エラーと同じ形で 422 になる。** `HTTPException` を使う必要はない。
+- **日時はタイムゾーンを必須にする。** サーバーが勝手に解釈する設計は、前提がコードに隠れる。
+- **JSON Schema に表せない制約がある。** フロントには `description` とテストで伝える。
+- **テストは「何を保証したいのか」から設計する。** 通る書き方に寄せて `>` を `>=` に緩めると、`onupdate` を消しても気づけない。
+- **SQLAlchemy の変更追跡を使えば `db.add` は不要。** 取得したオブジェクトの属性を書き換えるだけで `UPDATE` が出る。
+
+### 次（Issue #9）
+
+`DELETE /cards/{id}` を実装します。204 を返し、削除後の取得が 404 になること、存在しない id でも 404 になることを確認します。物理削除で進めます。
