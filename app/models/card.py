@@ -1,11 +1,15 @@
 """名刺（cards テーブル）のモデル定義。"""
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, String, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+if TYPE_CHECKING:
+    from app.models.conversation import Conversation
 
 
 class Card(Base):
@@ -79,7 +83,7 @@ class Card(Base):
     # 以前は image_url という名前で、利用者が自由な文字列を入れられた。
     # 今はアップロードの API（POST /cards/{id}/image）だけが書き込む。
     # 入力で受け取ると、他人の画像のキーを書き込んで読めてしまうため
-    # （docs/specs/card-image.md §2・§3、docs/10-card-image.md §5）
+    # （docs/specs/card-image.md §2・§3、docs/11-card-image.md §5）
     image_key: Mapped[str | None] = mapped_column(String(1024))
 
     # 名刺を撮影した日時。会話記録と紐づける基準になる重要な値。
@@ -100,6 +104,31 @@ class Card(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+    # この名刺にひもづく会話記録。
+    #
+    # Mapped[list["Conversation"]] で「1 対多」になる。
+    # 文字列で書いているのは、Conversation がこのファイルを import しているため
+    # （実体で書くと循環 import になる。SQLAlchemy は文字列を後から解決する）。
+    #
+    # cascade と passive_deletes の組み合わせ:
+    #   DB 側に ON DELETE CASCADE を付けてあるので、名刺の削除で会話記録も消える。
+    #   passive_deletes=True は「DB に任せる」指定で、これが無いと
+    #   SQLAlchemy は子を全件 SELECT してから 1 行ずつ DELETE を発行する
+    #   （会話記録が 100 件あれば 101 回の往復になる）。
+    #   delete-orphan は「card.conversations から外した記録は消す」指定。
+    #   Python 側で関係を切ったときの扱いで、DB の CASCADE とは別の話
+    #
+    # order_by を指定する理由:
+    #   指定しないと並び順が DB の都合になり、実行ごとに変わりうる
+    #   （Issue #7 で扱った話と同じ）。新しい順に読むのが自然なので
+    #   met_at の降順にし、同じ日時のときは id の降順で確定させる
+    conversations: Mapped[list["Conversation"]] = relationship(
+        back_populates="card",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="desc(Conversation.met_at), desc(Conversation.id)",
     )
 
     def __repr__(self) -> str:

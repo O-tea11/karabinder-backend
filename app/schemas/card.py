@@ -81,7 +81,7 @@ class CardBase(BaseModel):
         examples=["製造"],
     )
     # 名刺画像は入力では受け取らない。アップロードの API（POST /cards/{id}/image）だけが
-    # 書き込む（docs/specs/card-image.md IMG-04、docs/10-card-image.md §5）。
+    # 書き込む（docs/specs/card-image.md IMG-04、docs/11-card-image.md §5）。
     # 出力の image_url は CardRead が組み立てる
     # 型を AwareDatetime にしている理由:
     #   datetime だと "2026-12-08T10:30:00"（オフセットなし）も通ってしまう。

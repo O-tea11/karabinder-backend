@@ -310,7 +310,7 @@ def delete_card(
     # 画像を先に消してから行を消す（docs/specs/card-image.md IMG-06）。
     # 逆の順番で、行を消した後に画像の削除に失敗すると、誰からも見えない
     # 名刺画像（個人情報）が消す手段もなく残る。画像を先に消せば、失敗しても
-    # 「画像なしの名刺」が残るだけで、もう一度削除すればよい（docs/10-card-image.md §7）
+    # 「画像なしの名刺」が残るだけで、もう一度削除すればよい（docs/11-card-image.md §7）
     if card.image_key is not None:
         try:
             storage.delete_object(card.image_key, settings=storage_settings)
@@ -340,11 +340,11 @@ def upload_card_image(
 ) -> CardRead:
     """名刺画像をアップロードする。撮り直しでは古い画像を置き換える。
 
-    仕様は docs/specs/card-image.md §4、理由は docs/10-card-image.md。
+    仕様は docs/specs/card-image.md §4、理由は docs/11-card-image.md。
 
     file: UploadFile について:
         引数を UploadFile 型にすると、FastAPI は multipart/form-data の
-        「file」という項目をファイルとして受け取る（docs/10-card-image.md §2）。
+        「file」という項目をファイルとして受け取る（docs/11-card-image.md §2）。
         大きいファイルはメモリではなく一時ファイルに置かれる。
 
     処理の順番（IMG-10）:
@@ -413,7 +413,7 @@ def get_card_image(
 ) -> Response:
     """名刺画像を返す。API がストレージから読んで中継する。
 
-    中継する理由（署名付き URL にしない理由）は docs/10-card-image.md §3。
+    中継する理由（署名付き URL にしない理由）は docs/11-card-image.md §3。
     他の API と同じ Bearer トークンで、同じ持ち主の確認がそのまま使える。
 
     Response を直接返している理由:

@@ -1,6 +1,6 @@
 """名刺画像の決まりごと（種類の判定・大きさの上限・ストレージのキー）。
 
-仕様は docs/specs/card-image.md §2・§4、理由は docs/10-card-image.md §4・§6。
+仕様は docs/specs/card-image.md §2・§4、理由は docs/11-card-image.md §4・§6。
 
 FastAPI にもストレージにも依存させない:
     「このバイト列は何の画像か」は純粋な計算なので、OCR の worker（#24）からも使える。
@@ -21,7 +21,7 @@ def detect_image_type(data: bytes) -> str | None:
 
     JPEG・PNG・HEIC・HEIF 以外は None。
 
-    リクエストの Content-Type や拡張子を見ない理由（docs/10-card-image.md §4.1）:
+    リクエストの Content-Type や拡張子を見ない理由（docs/11-card-image.md §4.1）:
         どちらも送る側が自由に書けるので、偽ることができる。
         ファイルの中身の先頭は、その形式で保存すれば必ずそうなる値なので、こちらで判定する。
 
@@ -47,6 +47,6 @@ def card_image_key(card_id: int) -> str:
 
     名刺ごとに 1 つに決めて、撮り直しでは同じキーに上書きする。
     アップロードのたびに新しいキーにすると、古い画像を消し損ねたときに
-    誰にも参照されない名刺画像（個人情報）が残るため（docs/10-card-image.md §6）。
+    誰にも参照されない名刺画像（個人情報）が残るため（docs/11-card-image.md §6）。
     """
     return f"cards/{card_id}/image"

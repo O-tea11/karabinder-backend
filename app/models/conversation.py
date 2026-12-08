@@ -1,0 +1,98 @@
+"""会話記録（conversations テーブル）のモデル定義。
+
+このテーブルが表すもの:
+    名刺 1 枚に対して、その相手と話した 1 回ぶんの記録。
+    同じ相手に何度も会うので、名刺 1 件に対して会話記録は複数になる（1 対多）。
+
+owner_id を持たない理由:
+    会話記録は必ず名刺にひもづく。名刺には持ち主（owner_id）があるので、
+    「この会話記録は誰のものか」は名刺をたどれば決まる。
+    両方に持ち主を書くと、片方だけ書き換わって食い違う余地ができる
+    （仕様書 docs/specs/cards.md §10.1、docs/specs/conversations.md CONV-03）。
+
+文字起こしと要約を String ではなく Text にしている理由:
+    1 時間の会話の文字起こしは数万文字になりうる。
+    String(n) は上限を決める型なので、どの数字を選んでも
+    「超えたら保存できない」問題が残る。
+    PostgreSQL では varchar と text の性能差は無いため、
+    上限を決める理由が無い列は text にする。
+"""
+
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+from app.models.card import Card
+
+
+class Conversation(Base):
+    """ある名刺の相手と話した 1 回ぶんの記録。"""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    # どの名刺の相手との会話か。
+    #
+    # ondelete="CASCADE": 名刺を消すと、その会話記録も DB が消す。
+    #   アプリ側で消し忘れても、相手の分からない会話記録が残らない
+    #   （Issue #9 で先送りにした判断。仕様は CONV-05）。
+    # index=True: 「この名刺の会話記録を全部出す」が主な使い方なので、
+    #   毎回この列で絞り込む。PostgreSQL は外部キーの列に
+    #   自動ではインデックスを作らない
+    card_id: Mapped[int] = mapped_column(
+        ForeignKey("cards.id", ondelete="CASCADE"),
+        index=True,
+    )
+
+    # 会った日時。必須にしている理由:
+    #   「いつ会ったか」は会話記録の軸になる値で、一覧の並び順
+    #   （Issue #14 の「最後に会った日」）にも使う。
+    #   空を許すと、並べ替えのたびに「日時が無い記録をどう扱うか」を
+    #   決めなければならなくなる。録音を始めた時刻が必ず分かるので、
+    #   埋められない場面は無い。
+    #
+    # DateTime(timezone=True) で timestamptz になる。
+    # 入力にタイムゾーンを必須とする理由は docs/05-phase3-cards-crud.md 5.4
+    met_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+    # イベント名（「◯◯展示会」など）。任意。
+    # 名刺交換の場を思い出す手がかりになり、同じイベントで会った人を
+    # まとめて見たくなる（将来の絞り込みの候補）
+    event_name: Mapped[str | None] = mapped_column(String(255))
+
+    # 録音の場所（オブジェクトストレージ上のキー）。任意。
+    # 音声そのものは DB に入れない（docs/07-storage.md）。
+    # 文字起こしが終わるまでは埋まらないので任意にしている
+    audio_url: Mapped[str | None] = mapped_column(String(1024))
+
+    # 文字起こしの全文。任意（Phase 4 の時点では手入力・Phase 5 以降で自動生成）。
+    # 要約だけでなく全文も残すのは、要約が取りこぼした細部を
+    # 後から確認できるようにするため（要件の「生の文字起こしと要約の両方を保存」）
+    transcript: Mapped[str | None] = mapped_column(Text)
+
+    # 要約。任意。一覧や振り返りで読むのはこちら
+    summary: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    # この会話記録がひもづく名刺。
+    #
+    # back_populates で Card.conversations と対にする。
+    # 片方を書き換えると、もう片方も Python 上で揃う
+    # （DB の外部キーだけでは、読み込み済みのオブジェクトは揃わない）
+    card: Mapped[Card] = relationship(back_populates="conversations")
+
+    def __repr__(self) -> str:
+        """デバッグ時に中身が分かる表示にする。"""
+        return f"<Conversation id={self.id} card_id={self.card_id} met_at={self.met_at}>"

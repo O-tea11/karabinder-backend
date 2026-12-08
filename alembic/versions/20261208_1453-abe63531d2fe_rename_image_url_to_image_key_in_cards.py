@@ -1,7 +1,7 @@
 """rename image_url to image_key in cards
 
 Revision ID: abe63531d2fe
-Revises: 3820739a391d
+Revises: e68364636414
 Create Date: 2026-12-08 14:53:26.537484
 
 upgrade()   : このマイグレーションを適用したときに実行される（alembic upgrade head）
@@ -32,7 +32,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = 'abe63531d2fe'
-down_revision: str | Sequence[str] | None = '3820739a391d'
+down_revision: str | Sequence[str] | None = 'e68364636414'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

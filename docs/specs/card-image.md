@@ -5,7 +5,7 @@
 | 対象 Issue | #19 名刺画像をアップロードできるようにする |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-08 |
-| 関連 | 学習ドキュメント [10-card-image.md](../10-card-image.md)（方式を選んだ理由）、[cards.md](./cards.md)（名刺の API）、[storage.md](./storage.md)（ストレージ）、#24（OCR） |
+| 関連 | 学習ドキュメント [11-card-image.md](../11-card-image.md)（方式を選んだ理由）、[cards.md](./cards.md)（名刺の API）、[storage.md](./storage.md)（ストレージ）、#24（OCR） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。

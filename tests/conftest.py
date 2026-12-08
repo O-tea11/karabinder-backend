@@ -104,6 +104,23 @@ def db_session() -> Iterator[Session]:
         for table in reversed(Base.metadata.sorted_tables):
             session.execute(delete(table))
 
+        # ここで commit する理由:
+        #   join_transaction_mode="create_savepoint" では、Session の commit は
+        #   SAVEPOINT の解放として扱われる（外側のトランザクションは開いたまま）。
+        #   この 1 行があると、空にした状態が「テストの中の rollback」で
+        #   巻き戻らなくなる。
+        #
+        #   これが無いと、テストが db_session.rollback() を呼んだ時点で
+        #   空にした DELETE まで巻き戻り、開発中に登録したデータが
+        #   テストから見えるようになる（PR #44 で直した混ざりが再発する）。
+        #   IntegrityError を確かめるテストは、失敗した flush のあと
+        #   セッションを使えるようにするために rollback を呼ぶので、
+        #   実際に起きる経路である。
+        #
+        #   最後の transaction.rollback() は外側のトランザクションを巻き戻すため、
+        #   この commit があっても手元のデータは消えない。
+        session.commit()
+
         yield session
     finally:
         session.close()
