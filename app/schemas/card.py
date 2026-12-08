@@ -15,12 +15,12 @@ app/models/card.py（SQLAlchemy）との違い:
 用途ごとにクラスを分ける理由:
     CardCreate  作成時の入力。id や created_at は受け取らない（採番は DB の責務）
     CardRead    出力。DB が生成した id・created_at・updated_at を含む
-    CardUpdate  編集時の入力（Issue #8 で追加予定。全項目を省略可にする）
+    CardUpdate  編集時の入力。全項目を省略可にして、送られた項目だけを更新する
 """
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 class CardBase(BaseModel):
@@ -85,9 +85,19 @@ class CardBase(BaseModel):
         max_length=1024,
         description="名刺画像の URL（オブジェクトストレージ上の場所）",
     )
-    captured_at: datetime | None = Field(
+    # 型を AwareDatetime にしている理由:
+    #   datetime だと "2026-12-08T10:30:00"（オフセットなし）も通ってしまう。
+    #   この値は DB セッションのタイムゾーン設定で解釈されるため、
+    #   「10:30 JST のつもり」が 10:30 UTC（= 19:30 JST）として
+    #   保存されることがある。9 時間ずれる。
+    #   AwareDatetime は「タイムゾーン情報を持つ日時」だけを受け付けるので、
+    #   曖昧な値は 422 で弾かれ、サーバーが勝手に解釈することがなくなる。
+    captured_at: AwareDatetime | None = Field(
         default=None,
-        description="名刺を撮影した日時。会話記録と紐づける基準になる",
+        description=(
+            "名刺を撮影した日時。会話記録と紐づける基準になる。"
+            "タイムゾーン（+09:00 や Z）を必ず付けて送ること"
+        ),
         examples=["2026-12-08T10:30:00+09:00"],
     )
 
@@ -119,3 +129,81 @@ class CardRead(CardBase):
     id: int = Field(description="名刺の ID（DB が自動で採番する）", examples=[1])
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+
+class CardUpdate(BaseModel):
+    """PATCH /cards/{id} で受け取る入力。全項目が任意。
+
+    CardBase を継承していない理由:
+        CardBase の name は必須（`name: str`）なので、継承すると
+        「氏名を送らない編集」ができなくなる。
+        編集では「送られた項目だけを更新する」ので、全項目を任意として
+        別に定義する必要がある。
+
+        項目の定義が二重になるが、PATCH は「省略できる」という点で
+        作成とは性質が違うため、分けた方が読み手に意図が伝わる。
+
+    「省略」と「null を送る」の違い:
+        PATCH では、この 2 つを区別しなければならない。
+
+            {"company": "新しい会社"}  会社名を更新する
+            {}                         何も更新しない（company は変えない）
+            {"company": null}          会社名を空にする（消す）
+
+        Pydantic は「値が渡されたかどうか」を覚えているので、
+        model_dump(exclude_unset=True) で「送られた項目だけ」を取り出せる。
+        既定値（None）と区別できるのがこの仕組みの要点。
+
+    氏名だけ null を拒否する理由:
+        cards テーブルの name は NOT NULL。
+        他の項目は NULL 許可なので「null を送って消す」が成り立つが、
+        氏名を null にすると DB への UPDATE が失敗し、
+        原因の分からない 500 が返ってしまう。
+        入口で弾いて 422 を返す（Issue #6 と同じ考え方）。
+    """
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+        description="氏名。省略は可。null は不可（必須の項目なので消せない）",
+        examples=["山田太郎"],
+    )
+    name_kana: str | None = Field(default=None, max_length=255, examples=["やまだたろう"])
+    company: str | None = Field(default=None, max_length=255, examples=["株式会社サンプル"])
+    department: str | None = Field(default=None, max_length=255, examples=["開発部"])
+    job_title: str | None = Field(default=None, max_length=255, examples=["部長"])
+    phone: str | None = Field(default=None, max_length=50, examples=["03-1234-5678"])
+    email: str | None = Field(default=None, max_length=255, examples=["yamada@example.com"])
+    industry: str | None = Field(default=None, max_length=100, examples=["製造"])
+    image_url: str | None = Field(default=None, max_length=1024)
+    captured_at: AwareDatetime | None = Field(
+        default=None,
+        description="撮影日時。タイムゾーンを必ず付けて送ること",
+        examples=["2026-12-08T10:30:00+09:00"],
+    )
+
+    @field_validator("name")
+    @classmethod
+    def name_must_not_be_null(cls, value: str | None) -> str | None:
+        """氏名に null が送られた場合を 422 にする。
+
+        field_validator について:
+            Field() の条件（min_length など）では表せない検証を書く仕組み。
+            この関数は「name という項目に値が渡されたとき」に呼ばれる。
+
+        なぜ型注釈だけでは防げないのか:
+            name: str | None と書くと、Pydantic は null を正しい値として扱う。
+            「省略はできるが、null は駄目」は型では表せないため、
+            ここで明示的に弾いている。
+
+        ValueError を raise する理由:
+            Pydantic は検証中の ValueError を集約し、FastAPI が
+            422 とエラー内容の JSON に変換する。
+            HTTPException を直接投げるより、他の検証エラーと同じ形で返る。
+        """
+        if value is None:
+            raise ValueError("氏名は空にできません（項目ごと省略してください）")
+        return value
