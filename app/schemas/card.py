@@ -20,7 +20,7 @@ app/models/card.py（SQLAlchemy）との違い:
 
 from datetime import datetime
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field, field_validator
 
 
 class CardBase(BaseModel):
@@ -80,11 +80,9 @@ class CardBase(BaseModel):
         description="業界（Phase 6 で LLM が推定して入れる）",
         examples=["製造"],
     )
-    image_url: str | None = Field(
-        default=None,
-        max_length=1024,
-        description="名刺画像の URL（オブジェクトストレージ上の場所）",
-    )
+    # 名刺画像は入力では受け取らない。アップロードの API（POST /cards/{id}/image）だけが
+    # 書き込む（docs/specs/card-image.md IMG-04、docs/11-card-image.md §5）。
+    # 出力の image_url は CardRead が組み立てる
     # 型を AwareDatetime にしている理由:
     #   datetime だと "2026-12-08T10:30:00"（オフセットなし）も通ってしまう。
     #   この値は DB セッションのタイムゾーン設定で解釈されるため、
@@ -129,6 +127,35 @@ class CardRead(CardBase):
     id: int = Field(description="名刺の ID（DB が自動で採番する）", examples=[1])
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+    # DB の image_key（ストレージ上のキー）を読み込むためだけの項目。
+    # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
+    # キーを外に出さない理由: 利用者が知る必要がなく、ストレージの中の配置を見せないため
+    image_key: str | None = Field(default=None, exclude=True)
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description=(
+            "名刺画像を取得する API の相対パス（GET /cards/{id}/image）。画像が無ければ null。"
+            "取得にはログインが必要（Authorization ヘッダーを付ける）"
+        ),
+        examples=["/cards/1/image"],
+    )
+    @property
+    def image_url(self) -> str | None:
+        """画像を取得する URL を組み立てる（docs/specs/card-image.md IMG-05）。
+
+        computed_field について:
+            「他の項目から計算して求める項目」を出力に加える Pydantic の仕組み。
+            入力としては受け取らず、出力と OpenAPI にだけ現れる。
+
+        相対パスにしている理由:
+            API のホスト名（ローカル・本番）はフロントが知っているので、
+            フロントが API のベース URL とつなげて使う。サーバーが自分のホスト名を
+            知らなくて済む。
+        """
+        if self.image_key is None:
+            return None
+        return f"/cards/{self.id}/image"
 
 
 class CardUpdate(BaseModel):
@@ -178,7 +205,6 @@ class CardUpdate(BaseModel):
     phone: str | None = Field(default=None, max_length=50, examples=["03-1234-5678"])
     email: str | None = Field(default=None, max_length=255, examples=["yamada@example.com"])
     industry: str | None = Field(default=None, max_length=100, examples=["製造"])
-    image_url: str | None = Field(default=None, max_length=1024)
     captured_at: AwareDatetime | None = Field(
         default=None,
         description="撮影日時。タイムゾーンを必ず付けて送ること",

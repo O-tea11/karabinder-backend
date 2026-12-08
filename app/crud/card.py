@@ -263,3 +263,22 @@ def delete_card(db: Session, card: Card) -> None:
     """
     db.delete(card)
     db.commit()
+
+
+def set_card_image_key(db: Session, card: Card, image_key: str) -> Card:
+    """名刺に画像のストレージ上のキーを記録する（docs/specs/card-image.md §4.3）。
+
+    update_card と分けている理由:
+        image_key は利用者の入力（CardUpdate）では変えられない項目で、
+        書き込めるのは画像を保存し終えたアップロードの API だけ（IMG-04）。
+        専用の関数にしておくと、「どこから image_key が書き換わるか」を
+        この関数の呼び出し元だけ見れば追える。
+
+    キーは名刺ごとに同じ値（cards/{id}/image）なので、撮り直しでは同じ値を書くことになる。
+    その場合 SQLAlchemy は「変更なし」とみなして UPDATE を発行せず、updated_at も変わらない。
+    画像の中身はストレージで置き換わっている。
+    """
+    card.image_key = image_key
+    db.commit()
+    db.refresh(card)
+    return card

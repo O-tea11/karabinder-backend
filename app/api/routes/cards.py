@@ -12,10 +12,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query, status
+from botocore.exceptions import BotoCoreError, ClientError
+from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser
+from app.api.deps import CurrentUser, StorageSettings
+from app.core import storage
+from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
 from app.db.session import DbSession
 from app.schemas.card import CardCreate, CardRead, CardUpdate
@@ -44,6 +47,22 @@ def _card_not_found(card_id: int) -> HTTPException:
         status_code=status.HTTP_404_NOT_FOUND,
         # 他人の名刺でも同じ文面にする（存在自体を知らせない。CARD-47）
         detail=f"名刺が見つかりません (id={card_id})",
+    )
+
+
+# ストレージに接続できない・設定が誤っているときの 503（docs/specs/card-image.md §4.1、§5）。
+# botocore の例外は 2 系統ある:
+#   BotoCoreError … 接続できない・時間切れなど、通信そのものの失敗
+#   ClientError   … ストレージが応答したがエラーだった（認証の誤り、バケットが無い など）
+# どちらも利用者にはどうしようもないので、「保存先に接続できない」にまとめる。
+# キーが無い場合だけは storage.ObjectNotFoundError として区別される（docs/07-storage.md §6）
+_STORAGE_ERRORS = (BotoCoreError, ClientError)
+
+
+def _storage_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="画像の保存先に接続できません",
     )
 
 
@@ -241,9 +260,14 @@ def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSess
         status.HTTP_404_NOT_FOUND: {
             "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
         },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "名刺に画像があり、画像の保存先に接続できない（名刺は削除しない）",
+        },
     },
 )
-def delete_card(card_id: int, user: CurrentUser, db: DbSession) -> None:
+def delete_card(
+    card_id: int, user: CurrentUser, db: DbSession, storage_settings: StorageSettings
+) -> None:
     """名刺を削除する。
 
     204 No Content を返す理由:
@@ -283,4 +307,144 @@ def delete_card(card_id: int, user: CurrentUser, db: DbSession) -> None:
     if card is None:
         raise _card_not_found(card_id)
 
+    # 画像を先に消してから行を消す（docs/specs/card-image.md IMG-06）。
+    # 逆の順番で、行を消した後に画像の削除に失敗すると、誰からも見えない
+    # 名刺画像（個人情報）が消す手段もなく残る。画像を先に消せば、失敗しても
+    # 「画像なしの名刺」が残るだけで、もう一度削除すればよい（docs/11-card-image.md §7）
+    if card.image_key is not None:
+        try:
+            storage.delete_object(card.image_key, settings=storage_settings)
+        except _STORAGE_ERRORS:
+            raise _storage_unavailable() from None
+
     crud_card.delete_card(db, card)
+
+
+@router.post(
+    "/{card_id}/image",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
+        },
+        status.HTTP_413_CONTENT_TOO_LARGE: {"description": "画像が上限（10 MB）を超える"},
+        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "JPEG・PNG・HEIC 以外"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "画像の保存先に接続できない"},
+    },
+)
+def upload_card_image(
+    card_id: int,
+    file: UploadFile,
+    user: CurrentUser,
+    db: DbSession,
+    storage_settings: StorageSettings,
+) -> CardRead:
+    """名刺画像をアップロードする。撮り直しでは古い画像を置き換える。
+
+    仕様は docs/specs/card-image.md §4、理由は docs/11-card-image.md。
+
+    file: UploadFile について:
+        引数を UploadFile 型にすると、FastAPI は multipart/form-data の
+        「file」という項目をファイルとして受け取る（docs/11-card-image.md §2）。
+        大きいファイルはメモリではなく一時ファイルに置かれる。
+
+    処理の順番（IMG-10）:
+        持ち主の確認 → 画像の検証 → ストレージに保存 → DB に記録。
+        検証に失敗したら、ストレージにも DB にも何も書かない。
+        保存してから DB に記録するのは、DB だけ先に書くと「画像が無いのに
+        image_url を返す名刺」ができてしまうため。
+
+    def（同期）で書いている理由:
+        ファイルの読み出しも boto3 も同期の処理なので、async def にすると
+        その間イベントループが止まる。def にすると FastAPI がスレッドで実行する
+        （docs/01-fastapi.md の async の使い分け）。
+    """
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
+    if card is None:
+        raise _card_not_found(card_id)
+
+    # 上限 + 1 バイトまでしか読まない（IMG-08）。読めた長さが上限を超えていれば、
+    # 全体を読まなくても「大きすぎる」と分かる。巨大なファイルをメモリに載せない
+    data = file.file.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="画像が大きすぎます（上限 10 MB）",
+        )
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="画像が空です",
+        )
+
+    # 種類はリクエストの Content-Type ではなく、中身の先頭で判定する（IMG-09）
+    content_type = detect_image_type(data)
+    if content_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="JPEG・PNG・HEIC の画像だけを受け付けます",
+        )
+
+    key = card_image_key(card.id)
+    try:
+        storage.put_object(key, data, content_type=content_type, settings=storage_settings)
+    except _STORAGE_ERRORS:
+        raise _storage_unavailable() from None
+
+    updated = crud_card.set_card_image_key(db, card, key)
+    return CardRead.model_validate(updated)
+
+
+@router.get(
+    "/{card_id}/image",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "content": {"image/jpeg": {}, "image/png": {}, "image/heic": {}, "image/heif": {}},
+            "description": "名刺画像のバイト列",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "名刺が存在しない、他のユーザーの名刺、または画像が無い",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "画像の保存先に接続できない"},
+    },
+)
+def get_card_image(
+    card_id: int, user: CurrentUser, db: DbSession, storage_settings: StorageSettings
+) -> Response:
+    """名刺画像を返す。API がストレージから読んで中継する。
+
+    中継する理由（署名付き URL にしない理由）は docs/11-card-image.md §3。
+    他の API と同じ Bearer トークンで、同じ持ち主の確認がそのまま使える。
+
+    Response を直接返している理由:
+        戻り値が JSON ではなく画像のバイト列なので、Pydantic のモデルを通さず、
+        中身と Content-Type をそのまま返す。
+
+    付けているヘッダー:
+        Cache-Control: private, no-cache（IMG-11）
+            private  … 利用者の端末にだけ保存してよい（プロキシなどの共有キャッシュは不可）
+            no-cache … 使う前に毎回サーバーに確かめる。URL が撮り直しで変わらないので、
+                       古い画像を表示し続けないようにする
+        X-Content-Type-Options: nosniff（IMG-12）
+            ブラウザに中身から種類を推測させない。保存した Content-Type どおりに扱わせる
+    """
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
+    if card is None:
+        raise _card_not_found(card_id)
+
+    no_image = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="名刺の画像がありません")
+    if card.image_key is None:
+        raise no_image
+    try:
+        stored = storage.get_object(card.image_key, settings=storage_settings)
+    except storage.ObjectNotFoundError:
+        # DB にはキーがあるのにストレージに無い（IMG-13）。利用者から見れば画像が無いのと同じ
+        raise no_image from None
+    except _STORAGE_ERRORS:
+        raise _storage_unavailable() from None
+
+    return Response(
+        content=stored.data,
+        media_type=stored.content_type,
+        headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
+    )
