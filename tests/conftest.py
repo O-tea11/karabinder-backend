@@ -5,15 +5,19 @@ conftest.py は pytest が自動で読み込む特殊なファイル。
 テスト関数の引数名として書くだけで受け取れる。import は不要。
 
 このファイルが解決している問題:
-    テストが本物の PostgreSQL に接続するため、何もしないと
-    テストで作ったデータが DB に残り続ける。
+    テストが本物の PostgreSQL に接続するため、2 つの向きの混ざりが起きる。
 
-        - 2 回目の実行で「名刺が 1 件あるはず」のテストが 2 件見つけて失敗する
-        - テストの実行順によって結果が変わる
-        - 開発中に自分で登録したデータが混ざる
+        (1) テストが作ったデータが DB に残る
+            → 2 回目の実行で「1 件あるはず」のテストが 2 件見つけて失敗する
+            → テストの実行順によって結果が変わる
 
-    そこで「テストごとにトランザクションを開き、終了時に必ず巻き戻す」
-    仕組みを用意している（下記 db_session）。
+        (2) DB にすでにあるデータがテストに混ざる
+            → 開発中に /docs から登録した名刺が一覧や検索の結果に現れ、
+              実装は正しいのにテストが失敗する
+
+    どちらも「テストごとにトランザクションを開き、その中で全テーブルを
+    空にしてから渡し、終了時に必ず巻き戻す」ことで解決している（下記 db_session）。
+    空にする操作も巻き戻るので、開発中のデータは消えない。
 """
 
 import uuid
@@ -22,11 +26,13 @@ from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_job_queue
 from app.core.config import Settings, get_settings
 from app.core.storage import ensure_bucket, get_client
+from app.db.base import Base
 from app.db.engine import engine
 from app.db.session import get_db
 from app.main import create_app
@@ -57,6 +63,22 @@ def db_session() -> Iterator[Session]:
         SAVEPOINT は「トランザクションの中に作る戻り先」の仕組みで、
         PostgreSQL が標準で持っている機能。
 
+    渡す前に全テーブルを空にする理由:
+        巻き戻しだけでは「テストがデータを残さない」ことしか保証できない。
+        「テストを始めるときに DB が空である」ことは別の問題で、
+        開発中に /docs から名刺を 1 件登録してあるだけで、
+        一覧や検索の件数を確かめるテストが 12 件落ちる。
+
+        そこで、トランザクションを開いた直後に全テーブルの行を消す。
+        この DELETE も最後の rollback で元に戻るため、
+        手元で登録したデータは消えない（テストから見えなくなるだけ）。
+
+        消す順番を逆にしているのは、外部キーで参照されている行を
+        先に消すと制約違反になるため。sorted_tables は
+        「参照される側が先」の順なので、逆から消せば安全。
+        alembic_version は Base.metadata に無いので触らない
+        （/health/db のテストが読むため、消してはいけない）。
+
     なぜ「テスト用の DB を別に作る」方式にしないのか:
         テストごとにテーブルを作り直す（create_all / drop_all）方式もあるが、
         テーブルが増えると遅くなり、Alembic のマイグレーションとも
@@ -71,6 +93,12 @@ def db_session() -> Iterator[Session]:
         autoflush=False,
         join_transaction_mode="create_savepoint",
     )
+
+    # テストから見える DB を空の状態にそろえる（理由は上の docstring）
+    for table in reversed(Base.metadata.sorted_tables):
+        session.execute(delete(table))
+    session.flush()
+
     try:
         yield session
     finally:
