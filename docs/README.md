@@ -14,6 +14,7 @@
 | 07 | [オブジェクトストレージ（S3 互換）](./07-storage.md) | オブジェクトストレージの考え方、S3 互換、RustFS を選んだ理由（MinIO のメンテナンス終了）、boto3、テスト用バケット |
 | 08 | [ジョブキュー（Redis + RQ）](./08-job-queue.md) | 重い処理を API から切り離す理由、キューの仕組み、RQ と Redis の選定、SimpleWorker を選んだ理由、ジョブの状態と TTL |
 | 09 | [認可：自分の名刺だけを扱う](./09-authorization.md) | 認証と認可の違い、IDOR、持ち主を SQL の条件で絞る理由、他人のものに 404、Mass Assignment、外部キーと ON DELETE、既存データのマイグレーション |
+| 10 | [名刺画像のアップロードと取得](./10-card-image.md) | multipart/form-data、画像の種類を先頭のバイト列で判定する理由、413 と 415、API が中継する方式と署名付き URL、キーの決め方、削除の順番 |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 

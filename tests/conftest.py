@@ -29,7 +29,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_job_queue
+from app.api.deps import get_job_queue, get_storage_settings
 from app.core.config import Settings, get_settings
 from app.core.storage import ensure_bucket, get_client
 from app.db.base import Base
@@ -142,6 +142,9 @@ def client(db_session: Session) -> Iterator[TestClient]:
     # ジョブキューも、開発用（Redis の DB 0）ではなくテスト用（DB 15）を使う。
     # 差し替えるだけで、ジョブの API を呼ばないテストでは Redis に接続しない
     app.dependency_overrides[get_job_queue] = lambda: get_queue(_job_test_settings())
+    # 名刺画像も、開発用のバケットではなくテスト用のバケットに置く（docs/specs/card-image.md §7）。
+    # これも差し替えるだけで、画像の API を呼ばないテストではストレージに接続しない
+    app.dependency_overrides[get_storage_settings] = _storage_test_settings
 
     with TestClient(app) as test_client:
         yield test_client
@@ -149,6 +152,43 @@ def client(db_session: Session) -> Iterator[TestClient]:
 
 # テスト専用のバケット。開発中に置いたファイル（karabinder バケット）を汚さないため
 TEST_STORAGE_BUCKET = "karabinder-test"
+
+
+def _storage_test_settings() -> Settings:
+    return get_settings().model_copy(update={"storage_bucket": TEST_STORAGE_BUCKET})
+
+
+# 名刺画像の API が使うキーの接頭辞（docs/specs/card-image.md IMG-02）
+CARD_IMAGE_PREFIX = "cards/"
+
+
+def _delete_card_images(settings: Settings) -> None:
+    client = get_client(settings)
+    listed = client.list_objects_v2(Bucket=settings.storage_bucket, Prefix=CARD_IMAGE_PREFIX)
+    for item in listed.get("Contents", []):
+        client.delete_object(Bucket=settings.storage_bucket, Key=item["Key"])
+
+
+@pytest.fixture
+def image_storage() -> Iterator[Settings]:
+    """名刺画像のテスト用に、テスト用のバケットを用意して cards/ 以下を前後で空にする。
+
+    storage フィクスチャとの違い:
+        storage はテストごとの接頭辞（test-<uuid>/）の下にキーを作れるが、
+        名刺画像の API はキーを自分で決める（cards/{id}/image）ので、接頭辞を付けられない。
+        そこで、テスト用のバケットの cards/ 以下をまとめて消す。
+
+    前にも消す理由:
+        前のテストが途中で止まって画像が残っていても、このテストに混ざらないようにする
+        （DB を空にしてから始める tests/conftest.py の db_session と同じ考え方）。
+    """
+    settings = _storage_test_settings()
+    ensure_bucket(settings=settings)
+    _delete_card_images(settings)
+    try:
+        yield settings
+    finally:
+        _delete_card_images(settings)
 
 
 @dataclass(frozen=True)
