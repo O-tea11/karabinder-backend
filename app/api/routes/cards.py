@@ -8,6 +8,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
+from sqlalchemy.orm.exc import StaleDataError
 
 from app.crud import card as crud_card
 from app.db.session import DbSession
@@ -17,6 +18,26 @@ from app.schemas.card import CardCreate, CardRead, CardUpdate
 # URL を変えるときに触るのがこの 1 行で済む。
 # tags は /docs 上でエンドポイントをグループ化する見出しになる。
 router = APIRouter(prefix="/cards", tags=["cards"])
+
+
+def _card_not_found(card_id: int) -> HTTPException:
+    """「名刺が見つからない」の 404 を組み立てる。
+
+    関数にまとめている理由:
+        取得・編集・削除の 3 か所で同じ 404 を返すため。
+        メッセージの文面がばらつくと、フロント側で
+        「どのエンドポイントから来た 404 か」で表示を分けたくなってしまう。
+
+    raise ではなく return にしている理由:
+        呼び出し側に `raise _card_not_found(id)` と書かせることで、
+        「ここで処理が終わる」ことがその行から読み取れる。
+        関数の中で raise すると、呼び出し側は関数名を見るまで
+        例外が飛ぶのか分からない。
+    """
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"名刺が見つかりません (id={card_id})",
+    )
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -121,10 +142,7 @@ def get_card(card_id: int, db: DbSession) -> CardRead:
     """
     card = crud_card.get_card(db, card_id)
     if card is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"名刺が見つかりません (id={card_id})",
-        )
+        raise _card_not_found(card_id)
     return CardRead.model_validate(card)
 
 
@@ -163,10 +181,68 @@ def update_card(card_id: int, payload: CardUpdate, db: DbSession) -> CardRead:
     """
     card = crud_card.get_card(db, card_id)
     if card is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"名刺が見つかりません (id={card_id})",
-        )
+        raise _card_not_found(card_id)
 
-    updated = crud_card.update_card(db, card, payload)
+    try:
+        updated = crud_card.update_card(db, card, payload)
+    except StaleDataError:
+        # 取得してから UPDATE するまでの間に、他の人がこの名刺を削除した場合。
+        # UPDATE 文が 0 行に一致し、SQLAlchemy が StaleDataError を投げる。
+        # そのままだと 500（サーバーの不具合）になってしまうが、
+        # 利用者にとっては「無い名刺を編集しようとした」なので 404 が正しい。
+        db.rollback()
+        raise _card_not_found(card_id) from None
+
     return CardRead.model_validate(updated)
+
+
+@router.delete(
+    "/{card_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "指定した id の名刺が存在しない",
+        },
+    },
+)
+def delete_card(card_id: int, db: DbSession) -> None:
+    """名刺を削除する。
+
+    204 No Content を返す理由:
+        削除したあとに返すものが無い。200 で {"deleted": true} のような
+        本文を返す作りもあるが、その値を見て処理を分ける必要がないので、
+        「成功した。本文は無い」を 1 つで表す 204 を使う。
+        戻り値の型を None にすると、FastAPI が本文なしで返す。
+
+    存在しない id で 404 を返す理由:
+        「消えている」結果は同じなので 204 を返す考え方（冪等性を
+        重視する立場）もある。ここでは 404 にした。
+        社内ツールで id を手で指定する場面があり、
+        打ち間違いに気づけた方が安全だと判断した。
+
+    取得してから DELETE するまでの間に行が消えていた場合:
+        DELETE 文が 0 行に一致するが、SQLAlchemy はここでは例外を
+        投げず、警告（SAWarning）を出すだけで処理を続ける。
+        そのため、このエンドポイントは 204 を返す。
+
+        編集（PATCH）と対応が違うのは、SQLAlchemy の挙動が違うため。
+        0 行に一致したとき、UPDATE は StaleDataError を投げるが、
+        DELETE は警告で済ませる。
+
+        204 のままにしているのは、利用者の目的（この名刺を消す）が
+        結果として達成されているため。誰が消したにせよ、
+        もうその名刺は存在しない。
+        存在確認（下の get_card）で先に弾けるのが大半なので、
+        ここに届くのは「確認した直後に消えた」ごく短い時間の競合だけ。
+
+    関連データの扱い:
+        今は cards を参照するテーブルが無いので、行を消すだけで済む。
+        会話記録（Issue #11）を追加したあとは、外部キーに
+        ON DELETE CASCADE を付けるか、先に会話記録を消すかを
+        そのときの Issue で決める。
+    """
+    card = crud_card.get_card(db, card_id)
+    if card is None:
+        raise _card_not_found(card_id)
+
+    crud_card.delete_card(db, card)
