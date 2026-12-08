@@ -1,6 +1,6 @@
 """パスワードのハッシュ化と、アクセストークン（JWT）の発行・検証。
 
-仕様は docs/specs/auth.md §6、仕組みと選定理由は docs/05-auth.md §3〜§4。
+仕様は docs/specs/auth.md §6、仕組みと選定理由は docs/06-auth.md §3〜§4。
 
 このファイルは FastAPI に依存させない:
     HTTP の 401 を返す処理は app/api/deps.py に置き、ここでは「正しいか・正しくないか」
@@ -25,7 +25,7 @@ PASSWORD_MAX_LENGTH = 128
 
 # 署名の方式はコードで固定し、設定やトークンのヘッダーからは変えられないようにする。
 # トークンの alg を信じて検証すると、alg: none（署名なし）のトークンを
-# 受け入れてしまう脆弱性になる（docs/05-auth.md §4.4）
+# 受け入れてしまう脆弱性になる（docs/06-auth.md §4.4）
 JWT_ALGORITHM = "HS256"
 
 # sub（ユーザー ID）として受け入れる形。正の整数を表す半角数字だけ。
@@ -34,7 +34,7 @@ _USER_ID_PATTERN = re.compile(r"[1-9][0-9]*")
 
 # Argon2id でハッシュ化する道具。recommended() は pwdlib が推奨する設定で、
 # 中身は argon2-cffi の既定値（時間コスト 3、メモリ 64 MiB、並列度 4）。
-# 選定理由は docs/05-auth.md §3.3〜§3.4
+# 選定理由は docs/06-auth.md §3.3〜§3.4
 _password_hash = PasswordHash.recommended()
 
 
@@ -72,7 +72,7 @@ def dummy_password_hash() -> str:
     なぜ必要か:
         ユーザーが存在しないときに照合を省くと、応答がとても速くなる。
         その時間の差から「このメールアドレスは登録されていない」と分かってしまう
-        （タイミング攻撃。docs/05-auth.md §7.2）。
+        （タイミング攻撃。docs/06-auth.md §7.2）。
         存在しない場合もこのハッシュと照合して、かかる時間をそろえる。
 
     @cache を付けて最初の 1 回だけ作る。モジュールの読み込み時に作らないのは、

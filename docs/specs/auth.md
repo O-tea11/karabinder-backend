@@ -5,7 +5,7 @@
 | 対象 Issue | #16 ユーザー登録とログインを追加する |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-08 |
-| 関連 | 学習ドキュメント [05-auth.md](../05-auth.md)（方式を選んだ理由）、#17（ユーザーごとのデータ分離） |
+| 関連 | 学習ドキュメント [06-auth.md](../06-auth.md)（方式を選んだ理由）、#17（ユーザーごとのデータ分離） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 
@@ -359,7 +359,6 @@ username=taro%40example.com&password=correct+horse+battery+staple
 | `alembic/versions/`（新規） | users テーブル |
 | `.env.example` | §7 のキー |
 | `pyproject.toml` / `uv.lock` | `pwdlib[argon2]`、`pyjwt` |
-| `tests/conftest.py` | テストごとにロールバックする DB セッションのフィクスチャ |
 | `tests/test_auth.py`（新規） | §9 の API のテスト |
 | `tests/test_security.py`（新規） | `security.py` の単体テスト（§6） |
 | `tests/test_auth_config.py`（新規） | 設定値の検証（§7、T-15） |
@@ -375,3 +374,4 @@ username=taro%40example.com&password=correct+horse+battery+staple
 |---|---|
 | 2026-12-08 | 初版 |
 | 2026-12-08 | 実装に合わせて追記: 空の環境変数は既定値を使う（§7）、§10 に `authenticate_user`・`normalize_email`・`dummy_password_hash` とテストファイルを追加 |
+| 2026-12-08 | main への名刺 CRUD のマージに合わせ、学習ドキュメントを 06-auth.md に改番。テストのロールバックは Phase 3 の `db_session` を使う |

@@ -3,7 +3,8 @@
 仕様書 docs/specs/auth.md §9 の受け入れ条件（T-01〜T-14、T-16）に対応する。
 各テストの docstring の先頭に、対応するテストの ID を書いている。
 
-本物の PostgreSQL に接続し、テストごとに書き込みを取り消す（conftest.py の db フィクスチャ）。
+本物の PostgreSQL に接続し、テストごとに書き込みを取り消す
+（conftest.py の db_session フィクスチャ）。
 """
 
 import time
@@ -54,13 +55,13 @@ def test_register_returns_user_without_password(client: TestClient) -> None:
     assert body["created_at"].endswith(("Z", "+00:00"))
 
 
-def test_register_normalizes_email(client: TestClient, db: Session) -> None:
+def test_register_normalizes_email(client: TestClient, db_session: Session) -> None:
     """T-02: 大文字と前後の空白を含むメールアドレスは、小文字・空白なしで保存される。"""
     response = register(client, email="  Taro@Example.COM ")
 
     assert response.status_code == 201
     assert response.json()["email"] == EMAIL
-    assert db.scalar(select(User.email)) == EMAIL
+    assert db_session.scalar(select(User.email)) == EMAIL
 
 
 @pytest.mark.parametrize("second_email", [EMAIL, "TARO@example.com"])
@@ -116,11 +117,11 @@ def test_register_requires_fields(client: TestClient) -> None:
     assert client.post("/auth/register", json={"password": PASSWORD}).status_code == 422
 
 
-def test_register_stores_argon2id_hash(client: TestClient, db: Session) -> None:
+def test_register_stores_argon2id_hash(client: TestClient, db_session: Session) -> None:
     """T-06: 保存されるのは Argon2id のハッシュで、平文ではない。"""
     register(client)
 
-    hashed = db.scalar(select(User.hashed_password))
+    hashed = db_session.scalar(select(User.hashed_password))
 
     assert hashed is not None
     assert hashed.startswith("$argon2id$")

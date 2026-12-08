@@ -30,7 +30,7 @@ def register(user_in: UserCreate, db: DbSession) -> UserRead:
     try:
         user = user_crud.create_user(db, email=user_in.email, password=user_in.password)
     except user_crud.EmailAlreadyRegisteredError:
-        # 登録済みかどうかは伝える（使い勝手を優先したトレードオフ。docs/05-auth.md §7.3）
+        # 登録済みかどうかは伝える（使い勝手を優先したトレードオフ。docs/06-auth.md §7.3）
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="このメールアドレスは既に登録されています",
@@ -51,7 +51,7 @@ def login(
 
     入力は OAuth2 のフォーム形式（application/x-www-form-urlencoded）。
     **username にはメールアドレスを入れる**（OAuth2 の規格で名前が username と決まっているため）。
-    形式を選んだ理由は docs/05-auth.md §5。
+    形式を選んだ理由は docs/06-auth.md §5。
 
     OAuth2PasswordRequestForm を Depends() で受け取ると、FastAPI がフォームから
     username と password（と任意の grant_type・scope など）を読み取って渡してくれる。

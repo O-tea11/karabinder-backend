@@ -9,7 +9,8 @@
 | 02 | [初期構成の設計](./02-project-structure.md) | ディレクトリ構成、各層の責務、ツール選定（uv / Ruff / mypy / Docker）、Phase 分け |
 | 03 | [Phase 1: 最小の骨組み](./03-phase1-skeleton.md) | pyproject.toml の構成、設定の読み込み、`/health` の実装、テストと CI、詰まった点 |
 | 04 | [Phase 2: DB 接続とマイグレーション](./04-phase2-database.md) | engine と Session の役割、SQLAlchemy 2.0 のモデル定義、Alembic の仕組み、`/health/db` |
-| 05 | [ユーザー登録とログイン（認証）](./05-auth.md) | パスワードのハッシュ化（Argon2id）、JWT、ログインの形式、`get_current_user`、テストで DB を汚さない方法 |
+| 05 | [Phase 3: 名刺の CRUD API](./05-phase3-cards-crud.md) | Pydantic スキーマの使い分け、crud 層、ステータスコード、DB を汚さないテストの書き方 |
+| 06 | [ユーザー登録とログイン（認証）](./06-auth.md) | パスワードのハッシュ化（Argon2id）、JWT、OAuth2 のフォーム形式、`get_current_user`、攻撃者にヒントを与えない工夫 |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 

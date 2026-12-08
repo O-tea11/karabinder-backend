@@ -94,7 +94,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = Field(default=DEFAULT_JWT_SECRET_KEY, min_length=32)
 
     # アクセストークンの有効期限（分）。既定は 7 日。
-    # 期限を長くした理由と、そのトレードオフは docs/05-auth.md §4.6。
+    # 期限を長くした理由と、そのトレードオフは docs/06-auth.md §4.6。
     # 上限を 30 日にしているのは、設定ミスで「事実上無期限」のトークンを出さないため
     access_token_expire_minutes: int = Field(default=60 * 24 * 7, ge=1, le=60 * 24 * 30)
 

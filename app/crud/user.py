@@ -44,7 +44,7 @@ def create_user(db: Session, *, email: str, password: str) -> User:
 
     なぜ事前に SELECT で確かめないのか:
         「SELECT で無いことを確かめてから INSERT」では、同時に 2 件の登録が来たときに
-        両方とも通ってしまう（競合状態。docs/05-auth.md §8）。
+        両方とも通ってしまう（競合状態。docs/06-auth.md §8）。
         一意インデックスに任せ、INSERT が失敗したことで重複を知る方が確実で、
         問い合わせも 1 回で済む（AUTH-03、AUTH-09）。
     """

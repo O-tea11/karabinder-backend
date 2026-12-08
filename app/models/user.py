@@ -13,7 +13,7 @@ class User(Base):
 
     パスワードそのものは持たない:
         保存するのは Argon2id でハッシュ化した値（hashed_password）だけ。
-        DB が漏れても元のパスワードには戻せない（docs/05-auth.md §3）。
+        DB が漏れても元のパスワードには戻せない（docs/06-auth.md §3）。
         列の名前も password ではなく hashed_password にして、
         平文を入れる場所ではないことが名前から分かるようにしている。
     """
@@ -27,7 +27,7 @@ class User(Base):
     # unique=True と index=True を同時に指定すると、一意インデックス
     # ix_users_email が 1 つだけ作られる（制約とインデックスを別々に作らない）。
     # 同じアドレスの二重登録は、アプリ側の確認ではなくこの制約で防ぐ。
-    # 同時に 2 件の登録が来ても、DB が必ず片方を拒否するため（docs/05-auth.md §8）
+    # 同時に 2 件の登録が来ても、DB が必ず片方を拒否するため（docs/06-auth.md §8）
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
 
     # Argon2id の PHC 文字列（$argon2id$v=19$m=65536,t=3,p=4$...）。100 文字程度

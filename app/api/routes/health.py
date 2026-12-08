@@ -48,7 +48,14 @@ def health_check(settings: SettingsDep) -> HealthResponse:
     )
 
 
-@router.get("/health/db")
+@router.get(
+    "/health/db",
+    responses={
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "DB に接続できない、またはマイグレーションが未適用",
+        },
+    },
+)
 def health_check_db(db: DbSession) -> DatabaseHealthResponse:
     """DB に接続できるかと、適用済みのマイグレーションを返す。
 

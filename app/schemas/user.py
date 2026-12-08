@@ -19,7 +19,7 @@ def normalize_email(email: str) -> str:
 
     本来、@ より前（ローカル部）の大文字小文字を区別するかはメールサーバーしだいだが、
     実際に区別するサーバーはほとんど無い。利用者が大文字小文字を覚えていなくても
-    ログインできることを優先する（docs/05-auth.md §8）。
+    ログインできることを優先する（docs/06-auth.md §8）。
     """
     return email.strip().lower()
 
