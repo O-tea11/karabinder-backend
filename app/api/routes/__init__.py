@@ -3,7 +3,7 @@
 | ファイル | 担当 |
 |---|---|
 | health.py | /health (疎通確認) |
-| cards.py | /cards (名刺) ※Phase 3 |
+| cards.py | /cards (名刺) |
 | conversations.py | /conversations (会話記録) ※Phase 4 |
 
 各ファイルで APIRouter を作り、このファイルの api_router にまとめて登録する。
@@ -22,8 +22,9 @@ URL の変更が 1 箇所で済む。tags は /docs 上でエンドポイント�
 
 from fastapi import APIRouter
 
-from app.api.routes import health
+from app.api.routes import cards, health
 
 # アプリ全体のルーター。各ファイルのルーターをここに集約する。
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(cards.router)
