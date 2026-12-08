@@ -42,7 +42,6 @@ def test_create_card_with_all_fields(auth_client: TestClient) -> None:
         "phone": "03-1234-5678",
         "email": "sato@example.com",
         "industry": "製造",
-        "image_url": "https://example.com/cards/1.jpg",
         "captured_at": "2026-12-08T10:30:00+09:00",
     }
 

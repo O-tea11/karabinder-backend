@@ -31,7 +31,6 @@ def _create_full(auth_client: TestClient) -> dict[str, object]:
             "phone": "03-1234-5678",
             "email": "yamada@example.com",
             "industry": "製造",
-            "image_url": "https://example.com/cards/1.jpg",
             "captured_at": "2026-12-08T10:30:00+09:00",
         },
     )
@@ -66,7 +65,6 @@ def test_update_only_sent_field(auth_client: TestClient) -> None:
         "phone",
         "email",
         "industry",
-        "image_url",
         "captured_at",
     ):
         assert body[field] == created[field], f"{field} が変わってしまっている"

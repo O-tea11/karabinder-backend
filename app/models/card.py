@@ -76,10 +76,15 @@ class Card(Base):
     # 選択肢を固定できないので Enum ではなく文字列にしている
     industry: Mapped[str | None] = mapped_column(String(100), index=True)
 
-    # 名刺画像の URL（S3 互換ストレージ上の場所）。
+    # 名刺画像のストレージ上のキー（例: cards/7/image）。画像が無ければ NULL。
     # 画像そのものを DB に入れない理由: DB の容量とバックアップが膨らみ、
-    # 取得のたびに DB の帯域を使う。オブジェクトストレージに置き、URL だけを持つ
-    image_url: Mapped[str | None] = mapped_column(String(1024))
+    # 取得のたびに DB の帯域を使う。オブジェクトストレージに置き、場所だけを持つ。
+    #
+    # 以前は image_url という名前で、利用者が自由な文字列を入れられた。
+    # 今はアップロードの API（POST /cards/{id}/image）だけが書き込む。
+    # 入力で受け取ると、他人の画像のキーを書き込んで読めてしまうため
+    # （docs/specs/card-image.md §2・§3、docs/11-card-image.md §5）
+    image_key: Mapped[str | None] = mapped_column(String(1024))
 
     # 名刺を撮影した日時。会話記録と紐づける基準になる重要な値。
     # timezone=True にすると PostgreSQL の timestamptz 型になり、

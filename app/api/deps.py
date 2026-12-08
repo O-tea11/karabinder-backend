@@ -6,6 +6,7 @@
 | get_current_user | トークンを検証し、ログイン中のユーザーを返す |
 | CurrentUser | `user: CurrentUser` と引数に書くだけでログイン必須にする型の別名 |
 | get_job_queue / JobQueue | ジョブキュー（RQ の Queue）。テストで差し替えられるよう依存関係にする |
+| get_storage_settings / StorageSettings | ストレージの設定。テストで差し替えられるようにする |
 
 トークンの検証はここ 1 か所だけに書く（AUTH-17）。
 各エンドポイントで個別に書くと、どこかで書き忘れたときに
@@ -18,6 +19,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from rq import Queue
 
+from app.core.config import Settings, get_settings
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.crud import user as user_crud
 from app.db.session import DbSession
@@ -80,3 +82,17 @@ def get_job_queue() -> Queue:
 
 
 JobQueue = Annotated[Queue, Depends(get_job_queue)]
+
+
+def get_storage_settings() -> Settings:
+    """名刺画像を置くストレージの設定を返す依存関係（docs/specs/card-image.md IMG-14）。
+
+    app/core/storage.py の関数は settings を引数で受け取れるので、route は
+    この依存関係で受け取った設定を渡す。テストでは
+    app.dependency_overrides[get_storage_settings] を差し替えるだけで、
+    テスト用のバケットや、つながらない接続先に切り替えられる（get_job_queue と同じ考え方）。
+    """
+    return get_settings()
+
+
+StorageSettings = Annotated[Settings, Depends(get_storage_settings)]
