@@ -37,6 +37,7 @@ from app.db.engine import engine
 from app.db.session import get_db
 from app.main import create_app
 from app.workers.queue import get_queue, get_redis
+from tests.auth_helpers import LoggedInUser, log_in_new_user
 
 
 @pytest.fixture
@@ -208,3 +209,26 @@ def job_settings() -> Iterator[Settings]:
         yield settings
     finally:
         redis.flushdb()
+
+
+@pytest.fixture
+def logged_in_user(client: TestClient) -> LoggedInUser:
+    """登録してログイン済みのユーザー（名刺のテストの「自分」）。"""
+    return log_in_new_user(client, "owner@example.com")
+
+
+@pytest.fixture
+def auth_client(client: TestClient, logged_in_user: LoggedInUser) -> TestClient:
+    """logged_in_user としてログインした状態のクライアント。
+
+    名刺の API はすべてログインが必要なので（docs/specs/cards.md CARD-44）、
+    名刺のテストはこちらを使う。すべてのリクエストに Authorization ヘッダーが付く。
+
+    中身は client フィクスチャと同じオブジェクトで、既定のヘッダーを足しているだけ。
+    そのため、同じテストで client と auth_client の両方を受け取ると、
+    client もログイン済みになる。未ログインを確かめたいテストでは、
+    リクエストごとに headers={"Authorization": ""} のように上書きするか、
+    auth_client を受け取らないこと。
+    """
+    client.headers.update(logged_in_user.headers)
+    return client

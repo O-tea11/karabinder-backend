@@ -15,45 +15,45 @@ from app.crud import card as crud_card
 from app.models.card import Card
 
 
-def _create(client: TestClient, name: str = "山田太郎") -> int:
-    response = client.post("/cards", json={"name": name})
+def _create(auth_client: TestClient, name: str = "山田太郎") -> int:
+    response = auth_client.post("/cards", json={"name": name})
     assert response.status_code == 201
     card_id: int = response.json()["id"]
     return card_id
 
 
-def test_delete_card_returns_204_with_empty_body(client: TestClient) -> None:
+def test_delete_card_returns_204_with_empty_body(auth_client: TestClient) -> None:
     """削除できると 204 が返り、本文が空であること。
 
     204 は「成功した。返す本文は無い」という意味なので、
     本文に何か入っていると仕様と食い違う。
     """
-    card_id = _create(client)
+    card_id = _create(auth_client)
 
-    response = client.delete(f"/cards/{card_id}")
+    response = auth_client.delete(f"/cards/{card_id}")
 
     assert response.status_code == 204
     assert response.content == b""
 
 
-def test_delete_card_then_get_returns_404(client: TestClient) -> None:
+def test_delete_card_then_get_returns_404(auth_client: TestClient) -> None:
     """削除したあとの取得が 404 になること（Issue #9 の完了条件）。"""
-    card_id = _create(client)
+    card_id = _create(auth_client)
 
-    assert client.delete(f"/cards/{card_id}").status_code == 204
-    assert client.get(f"/cards/{card_id}").status_code == 404
+    assert auth_client.delete(f"/cards/{card_id}").status_code == 204
+    assert auth_client.get(f"/cards/{card_id}").status_code == 404
 
 
-def test_delete_card_removes_row_from_db(client: TestClient, db_session: Session) -> None:
+def test_delete_card_removes_row_from_db(auth_client: TestClient, db_session: Session) -> None:
     """DB から行が消えていること（物理削除）。
 
     レスポンスだけを見ていると、「204 を返すだけで消していない」実装でも
     テストが通ってしまうため、DB を読み直して確認する。
     論理削除（deleted_at を立てる）になっていた場合も、ここで気づける。
     """
-    card_id = _create(client)
+    card_id = _create(auth_client)
 
-    client.delete(f"/cards/{card_id}")
+    auth_client.delete(f"/cards/{card_id}")
 
     # 識別マップ（セッション内のキャッシュ）を捨てて DB から読み直させる
     db_session.expire_all()
@@ -61,59 +61,59 @@ def test_delete_card_removes_row_from_db(client: TestClient, db_session: Session
     assert db_session.scalars(select(Card).where(Card.id == card_id)).all() == []
 
 
-def test_delete_card_removes_it_from_list(client: TestClient) -> None:
+def test_delete_card_removes_it_from_list(auth_client: TestClient) -> None:
     """削除した名刺が一覧に出てこなくなること。"""
-    keep_id = _create(client, "残す人")
-    delete_id = _create(client, "消す人")
+    keep_id = _create(auth_client, "残す人")
+    delete_id = _create(auth_client, "消す人")
 
-    client.delete(f"/cards/{delete_id}")
+    auth_client.delete(f"/cards/{delete_id}")
 
-    ids = [card["id"] for card in client.get("/cards").json()]
+    ids = [card["id"] for card in auth_client.get("/cards").json()]
     assert keep_id in ids
     assert delete_id not in ids
 
 
-def test_delete_card_not_found_returns_404(client: TestClient) -> None:
+def test_delete_card_not_found_returns_404(auth_client: TestClient) -> None:
     """存在しない id では 404 が返ること。
 
     「消えている」結果は同じなので 204 を返す考え方（冪等性を重視する立場）
     もあるが、社内ツールで id を手で指定する場面があるため、
     打ち間違いに気づける 404 を選んだ。
     """
-    response = client.delete("/cards/999999")
+    response = auth_client.delete("/cards/999999")
 
     assert response.status_code == 404
     assert "999999" in response.json()["detail"]
 
 
-def test_delete_card_twice_returns_404(client: TestClient) -> None:
+def test_delete_card_twice_returns_404(auth_client: TestClient) -> None:
     """同じ名刺を 2 回削除すると、2 回目は 404 になること。"""
-    card_id = _create(client)
+    card_id = _create(auth_client)
 
-    assert client.delete(f"/cards/{card_id}").status_code == 204
-    assert client.delete(f"/cards/{card_id}").status_code == 404
+    assert auth_client.delete(f"/cards/{card_id}").status_code == 204
+    assert auth_client.delete(f"/cards/{card_id}").status_code == 404
 
 
-def test_delete_card_with_non_numeric_id_returns_422(client: TestClient) -> None:
+def test_delete_card_with_non_numeric_id_returns_422(auth_client: TestClient) -> None:
     """id が数値でない場合は 422 が返ること（404 ではない）。"""
-    response = client.delete("/cards/abc")
+    response = auth_client.delete("/cards/abc")
 
     assert response.status_code == 422
     assert response.json()["detail"][0]["loc"] == ["path", "card_id"]
 
 
-def test_delete_card_does_not_affect_other_cards(client: TestClient) -> None:
+def test_delete_card_does_not_affect_other_cards(auth_client: TestClient) -> None:
     """削除が他の名刺に影響しないこと。"""
-    ids = [_create(client, f"{i}番目") for i in range(3)]
+    ids = [_create(auth_client, f"{i}番目") for i in range(3)]
 
-    client.delete(f"/cards/{ids[1]}")
+    auth_client.delete(f"/cards/{ids[1]}")
 
-    assert client.get(f"/cards/{ids[0]}").status_code == 200
-    assert client.get(f"/cards/{ids[1]}").status_code == 404
-    assert client.get(f"/cards/{ids[2]}").status_code == 200
+    assert auth_client.get(f"/cards/{ids[0]}").status_code == 200
+    assert auth_client.get(f"/cards/{ids[1]}").status_code == 404
+    assert auth_client.get(f"/cards/{ids[2]}").status_code == 200
 
 
-def _stale_card(client: TestClient, db_session: Session) -> Card:
+def _stale_card(auth_client: TestClient, db_session: Session) -> Card:
     """「route が存在を確認した直後に行が消えた」状態の Card を作る。
 
     何を再現したいか:
@@ -126,7 +126,7 @@ def _stale_card(client: TestClient, db_session: Session) -> Card:
         get_db は 1 リクエストの最後に Session を close する。
         close はセッションが抱えていたオブジェクトをすべて切り離すため、
         次のリクエストでは識別マップ（キャッシュ）が空の状態から始まる。
-        つまり get_card の db.get() は必ず DB に SELECT を発行し、
+        つまり get_card は必ず DB に SELECT を発行し、
         行が無ければ素直に None を返す。
         その場合は存在確認の分岐で 404 になり、StaleDataError までは届かない。
 
@@ -140,7 +140,7 @@ def _stale_card(client: TestClient, db_session: Session) -> Card:
     の 2 段で、1 リクエストの中で起きる食い違いを作る。
     呼び出し側はこのオブジェクトを get_card の戻り値に差し替える。
     """
-    card_id = _create(client)
+    card_id = _create(auth_client)
     card = db_session.get(Card, card_id)
     assert card is not None
     db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
@@ -148,7 +148,7 @@ def _stale_card(client: TestClient, db_session: Session) -> Card:
 
 
 def test_delete_card_vanished_after_the_check_returns_204(
-    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """存在を確認した直後に行が消えていた場合、204 が返ること。
 
@@ -172,22 +172,22 @@ def test_delete_card_vanished_after_the_check_returns_204(
         monkeypatch はテストの終了時に自動で元に戻すので、
         他のテストには影響しない。
     """
-    stale_card = _stale_card(client, db_session)
+    stale_card = _stale_card(auth_client, db_session)
 
-    def fake_get_card(db: Session, card_id: int) -> Card:
+    def fake_get_card(db: Session, card_id: int, *, owner_id: int) -> Card:
         return stale_card
 
     monkeypatch.setattr(crud_card, "get_card", fake_get_card)
 
     # 警告が出ること自体も仕様として押さえる（出なくなったら挙動が変わった合図）
     with pytest.warns(SAWarning, match="expected to delete 1 row"):
-        response = client.delete(f"/cards/{stale_card.id}")
+        response = auth_client.delete(f"/cards/{stale_card.id}")
 
     assert response.status_code == 204
 
 
 def test_update_card_vanished_after_the_check_returns_404(
-    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """編集では、確認した直後に行が消えていると 404 になること。
 
@@ -198,20 +198,20 @@ def test_update_card_vanished_after_the_check_returns_404(
     PR #38 のセルフレビューで挙げた指摘への対応。
     削除が実装されたことで到達可能になったため、ここで一緒に確認する。
     """
-    stale_card = _stale_card(client, db_session)
+    stale_card = _stale_card(auth_client, db_session)
 
-    def fake_get_card(db: Session, card_id: int) -> Card:
+    def fake_get_card(db: Session, card_id: int, *, owner_id: int) -> Card:
         return stale_card
 
     monkeypatch.setattr(crud_card, "get_card", fake_get_card)
 
-    response = client.patch(f"/cards/{stale_card.id}", json={"company": "新しい会社"})
+    response = auth_client.patch(f"/cards/{stale_card.id}", json={"company": "新しい会社"})
 
     assert response.status_code == 404
 
 
 def test_delete_card_whose_row_is_already_gone_returns_404(
-    client: TestClient, db_session: Session
+    auth_client: TestClient, db_session: Session
 ) -> None:
     """生の SQL で行だけが消されていた場合も 404 になること。
 
@@ -219,17 +219,17 @@ def test_delete_card_whose_row_is_already_gone_returns_404(
     弾かれる経路を通る。上の 2 本とどちらの経路を通るかが違うので、
     両方残している。
     """
-    card_id = _create(client)
+    card_id = _create(auth_client)
     db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
 
-    response = client.delete(f"/cards/{card_id}")
+    response = auth_client.delete(f"/cards/{card_id}")
 
     assert response.status_code == 404
 
 
-def test_openapi_contains_cards_delete(client: TestClient) -> None:
+def test_openapi_contains_cards_delete(auth_client: TestClient) -> None:
     """OpenAPI 仕様に DELETE が載っていること（フロントの型生成の前提）。"""
-    schema = client.get("/openapi.json").json()
+    schema = auth_client.get("/openapi.json").json()
 
     delete_op = schema["paths"]["/cards/{card_id}"]["delete"]
     assert "204" in delete_op["responses"]

@@ -4,6 +4,12 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 ワーカー（OCR の完了処理など）は HTTP を通らないため route の関数を
 呼べないが、ここの関数なら呼べる。
 
+持ち主（owner_id）を必須のキーワード引数にしている理由（docs/specs/cards.md CARD-50）:
+    名刺は登録したユーザーのものなので、取得・一覧では必ず持ち主で絞り込む。
+    引数を省略できないようにしておくと、絞り込みを書き忘れた呼び出しは
+    mypy と実行時の両方でエラーになり、他人の名刺が漏れる経路を作れない。
+    取得してから持ち主を比べるのではなく、SQL の条件に入れる理由は docs/09-authorization.md §3。
+
 各関数が db を第一引数で受け取る理由:
     セッションを関数の内部で作らないことで、呼び出し側がトランザクションの
     範囲を決められる。複数の操作を 1 つのトランザクションにまとめたい場合に、
@@ -19,8 +25,13 @@ from app.models.card import Card
 from app.schemas.card import CardCreate, CardUpdate
 
 
-def create_card(db: Session, payload: CardCreate) -> Card:
+def create_card(db: Session, payload: CardCreate, *, owner_id: int) -> Card:
     """名刺を 1 件登録して、登録後のオブジェクトを返す。
+
+    持ち主を payload ではなく引数で受け取る理由:
+        持ち主はリクエストの本文ではなく、ログイン中のユーザーから決める（CARD-45）。
+        CardCreate に owner_id を入れると、他人の ID を書いて送れてしまう
+        （Mass Assignment。docs/09-authorization.md §5）。
 
     payload.model_dump() について:
         Pydantic のオブジェクトを dict に変換する（v1 の .dict() に相当）。
@@ -44,7 +55,7 @@ def create_card(db: Session, payload: CardCreate) -> Card:
         この関数の中で確定させる。複数の操作をまとめたい場合は、
         commit しない関数を別に用意する方針にする。
     """
-    card = Card(**payload.model_dump())
+    card = Card(**payload.model_dump(), owner_id=owner_id)
     db.add(card)
     db.commit()
     db.refresh(card)
@@ -72,9 +83,14 @@ def _escape_like(term: str) -> str:
 
 
 def list_cards(
-    db: Session, *, q: str | None = None, limit: int = 50, offset: int = 0
+    db: Session, *, owner_id: int, q: str | None = None, limit: int = 50, offset: int = 0
 ) -> Sequence[Card]:
-    """名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
+    """owner_id のユーザーの名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
+
+    検索（q）も持ち主の絞り込みの内側で行う:
+        WHERE owner_id = ? AND (name ILIKE ? OR ...) の形になる。
+        or_ の条件を owner_id と同じ where に並べると、SQLAlchemy は
+        AND でつなぐので、検索語が他人の名刺に一致しても返らない（CARD-46）。
 
     検索の対象を 3 つに限っている理由:
         名刺を探すときの手がかりは「名前」か「どこの会社の人か」。
@@ -137,7 +153,7 @@ def list_cards(
         list_cards(db, 50, 0) と書けなくなるので、
         呼び出し側で limit と offset の順番を取り違えられない。
     """
-    stmt = select(Card)
+    stmt = select(Card).where(Card.owner_id == owner_id)
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
@@ -156,20 +172,28 @@ def list_cards(
     return db.scalars(stmt).all()
 
 
-def get_card(db: Session, card_id: int) -> Card | None:
-    """名刺を 1 件取得する。見つからない場合は None を返す。
+def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
+    """owner_id のユーザーの名刺を 1 件取得する。見つからない場合は None を返す。
 
-    db.get() を使う理由:
-        主キーでの 1 件取得に特化したメソッドで、同じセッション内で
-        すでに読み込んでいるオブジェクトがあれば SQL を発行せずに返す
-        （識別マップによるキャッシュ）。
+    他人の名刺も None になる:
+        WHERE id = ? AND owner_id = ? で取得するので、「その id の名刺が無い」と
+        「他人の名刺」は、どちらも 0 件という同じ結果になる。route はこれを
+        同じ 404 にする（存在自体を知らせない。CARD-47、docs/09-authorization.md §4）。
+
+    db.get() を使わなくなった理由:
+        db.get() は主キーだけで取得するメソッドで、持ち主の条件を足せない。
+        取得してから card.owner_id を比べる書き方もできるが、比べるのを
+        忘れると漏れるので、select と where で取得の時点で絞り込む。
+        one_or_none() は「0 件なら None、1 件ならその名刺」を返す
+        （主キーで絞るので 2 件以上にはならない）。
 
     404 をここで投げない理由:
         「見つからない」をどう扱うかは呼び出し側の判断。
         HTTP なら 404 だが、ワーカーから呼ぶ場合は「スキップして次へ」が
         正しいこともある。crud 層は HTTP を知らないままにしておく。
     """
-    return db.get(Card, card_id)
+    stmt = select(Card).where(Card.id == card_id, Card.owner_id == owner_id)
+    return db.scalars(stmt).one_or_none()
 
 
 def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
@@ -194,7 +218,7 @@ def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
         項目を追加してもこの関数を書き換えなくてよい。
 
     db.add が不要な理由:
-        card は db.get() で取得した「このセッションが管理しているオブジェクト」。
+        card は get_card() で取得した「このセッションが管理しているオブジェクト」。
         属性を書き換えると SQLAlchemy が変更を検知し、commit 時に
         UPDATE 文を自動で発行する（変更追跡と呼ばれる仕組み）。
         新規作成の add とは違い、改めて登録する必要はない。
