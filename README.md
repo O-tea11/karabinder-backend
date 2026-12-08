@@ -173,6 +173,23 @@ uv run python -m app.workers.tasks.ping 1 hello
 
 仕組みは [docs/08-job-queue.md](docs/08-job-queue.md) を参照してください。
 
+#### 名刺画像の OCR を動かすとき
+
+名刺画像の OCR（YomiToku）は、PyTorch を含む重いライブラリ（約 1 GB）を使うため、**任意の依存**にしています。
+`uv sync` だけでは入りません。OCR を動かす・試すときだけ、次のコマンドで入れてから worker を起動します。
+
+```bash
+uv sync --extra ocr
+uv run python -m app.workers
+```
+
+- 初回の OCR では、YomiToku のモデルを HuggingFace からダウンロードします（以後はキャッシュを使います）。画像や文字を外部に送ることはありません。
+- 後で `--extra ocr` を付けずに `uv sync` を実行すると、YomiToku は削除されます。
+- OCR を入れていなくても、API の起動・テスト・CI のチェックはすべて動きます（YomiToku を使うテストだけが skip されます）。
+
+名刺画像をアップロードすると OCR のジョブが積まれ、`GET /cards/{card_id}/ocr` で状態と下書きを確かめられます。
+仕組みは [docs/12-card-ocr.md](docs/12-card-ocr.md) を参照してください。
+
 ### フロントエンド側の型生成
 
 フロント担当は、起動中のバックエンドから TypeScript の型を生成できます。

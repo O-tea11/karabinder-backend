@@ -1,9 +1,10 @@
 """名刺（cards テーブル）のモデル定義。"""
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -85,6 +86,24 @@ class Card(Base):
     # 入力で受け取ると、他人の画像のキーを書き込んで読めてしまうため
     # （docs/specs/card-image.md §2・§3、docs/11-card-image.md §5）
     image_key: Mapped[str | None] = mapped_column(String(1024))
+
+    # ---- 名刺画像の OCR（docs/specs/card-ocr.md §3、docs/12-card-ocr.md §6〜§7）----
+    #
+    # OCR の状態: queued / running / done / failed。一度も OCR していなければ NULL。
+    # Enum 型にしていない理由: 状態を増やすたびに PostgreSQL の型の変更（マイグレーション）が
+    # 要るため。値は API の Literal（app/schemas/card_ocr.py の OcrStatus）で縛る
+    ocr_status: Mapped[str | None] = mapped_column(String(20))
+
+    # 最新の OCR のジョブ ID。撮り直しで新しいジョブが積まれた後に、古いジョブが
+    # 結果を書き込まないようにするために使う（ジョブは書き込む前にこの値と自分の ID を比べる）
+    ocr_job_id: Mapped[str | None] = mapped_column(String(64))
+
+    # OCR の下書き（app/schemas/card_ocr.py の CardOcrDraft を JSON にしたもの）。
+    # 名刺の項目には書き込まず、ユーザーが確認してから PATCH で確定する（OCR-19）。
+    # JSONB にしている理由: 「名刺と一緒に読み書きし、中身で検索しない」まとまりなので、
+    # 列を 7 つ足すより 1 つの JSON にまとめる方が単純。JSONB は PostgreSQL の、
+    # 解析済みの形で保存する JSON 型（JSON 型より読み出しが速く、中身での検索もできる）
+    ocr_draft: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     # 名刺を撮影した日時。会話記録と紐づける基準になる重要な値。
     # timezone=True にすると PostgreSQL の timestamptz 型になり、

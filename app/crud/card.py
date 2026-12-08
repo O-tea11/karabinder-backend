@@ -17,8 +17,9 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 """
 
 from collections.abc import Sequence
+from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
@@ -282,3 +283,56 @@ def set_card_image_key(db: Session, card: Card, image_key: str) -> Card:
     db.commit()
     db.refresh(card)
     return card
+
+
+def start_card_ocr(db: Session, card: Card, job_id: str) -> Card:
+    """OCR のジョブを積む前に、名刺を「待機中」にして、ジョブ ID を記録する（OCR-05）。
+
+    ジョブを積む「前」に記録する理由:
+        積んだ直後に worker がジョブを実行することがある。そのときに名刺の
+        ocr_job_id がまだ古いままだと、ジョブは「自分は最新ではない」と判断して
+        何もせずに終わってしまう。先に記録しておけば、この食い違いが起きない。
+
+    前の下書きを消す理由:
+        撮り直した名刺に、前の画像の下書きを見せないため。
+    """
+    card.ocr_status = "queued"
+    card.ocr_job_id = job_id
+    card.ocr_draft = None
+    db.commit()
+    db.refresh(card)
+    return card
+
+
+def update_card_ocr(
+    db: Session,
+    card_id: int,
+    job_id: str,
+    *,
+    status: str,
+    draft: dict[str, Any] | None = None,
+) -> bool:
+    """名刺の OCR の状態と下書きを、ジョブ ID が最新のときだけ更新する（OCR-07、08）。
+
+    更新できたら True、ジョブ ID が最新でなかった（撮り直された・名刺が消えた）ら False。
+
+    UPDATE ... WHERE ocr_job_id = :job_id の 1 文で行う理由:
+        「名刺を読み込んで、ジョブ ID を比べて、書き込む」と 3 段に分けると、
+        比べてから書き込むまでの間に撮り直しが起きたとき、古い結果で上書きしてしまう。
+        条件付きの UPDATE なら、比べることと書き込むことを DB が 1 度に（不可分に）行う。
+        一致する行が無ければ 0 行の更新になるだけで、何も書き換わらない。
+        rowcount は「条件に一致して更新された行の数」（docs/12-card-ocr.md §7）。
+
+    route ではなく worker から呼ぶ関数なので、持ち主での絞り込みはしない。
+    ジョブを積んだ時点で、API が持ち主を確かめている。
+    """
+    stmt = (
+        update(Card)
+        .where(Card.id == card_id, Card.ocr_job_id == job_id)
+        .values(ocr_status=status, ocr_draft=draft)
+    )
+    result = db.execute(stmt)
+    db.commit()
+    # update() の結果は CursorResult なので rowcount を持つ（mypy には Result として見える）
+    updated: int = result.rowcount  # type: ignore[attr-defined]
+    return updated > 0

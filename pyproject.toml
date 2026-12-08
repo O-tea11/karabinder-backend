@@ -27,11 +27,30 @@ dependencies = [
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
     "pwdlib[argon2]>=0.4.2",
+    # 電話番号の解釈と正規化（+81... の E.164 形式）。OCR の抽出で使う。
+    # 軽いライブラリで、抽出のテストを CI で動かすため必須の依存にしている（docs/specs/card-ocr.md §2）
+    "phonenumbers>=9.0.45",
     "pydantic-settings>=2.16.0",
     # JWT（アクセストークン）の発行と検証。選定理由は docs/06-auth.md §4.5
     "pyjwt>=2.15.1",
     "rq>=3.0.1",
     "sqlalchemy>=2.1.9",
+]
+
+# 任意の依存（extra）。`uv sync --extra ocr` を実行した環境にだけ入る。
+#
+# ocr: 名刺画像の OCR（docs/specs/card-ocr.md §2、docs/12-card-ocr.md §3）。
+#   YomiToku は PyTorch に依存し、入れると数百 MB〜1 GB になる。OCR を動かす worker と、
+#   OCR を試す人だけが入れる。API と CI は入れなくても動く（import は関数の中で行う）。
+#   torch・torchvision を直接書いているのは、下の [tool.uv.sources] で
+#   Linux では CPU 版の配布元から入れるため（配布元の指定は直接の依存にしか効かない）
+[project.optional-dependencies]
+ocr = [
+    "yomitoku>=0.16.3",
+    # iPhone の標準の写真の形式（HEIC）を Pillow で開くため
+    "pillow-heif>=1.9.0",
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
 ]
 
 # 開発時だけ必要なツール。PEP 735 の dependency-groups で定義する。
@@ -43,6 +62,23 @@ dev = [
     "pytest>=9.0.0",  # テスト
     "types-boto3[s3]>=1.44.19",
 ]
+
+# ------------------------------------------------------------------------------
+# uv（パッケージの配布元）
+# ------------------------------------------------------------------------------
+# PyPI の PyTorch は、Linux では GPU（CUDA）用のライブラリを一緒に入れるため数 GB になる。
+# サーバーに GPU は無いので、Linux では PyTorch の CPU 版の配布元から入れる（OCR-01）。
+# macOS と Windows の PyPI の版は、もともと CPU 版なので指定しない。
+# explicit = true は「ここで指定したパッケージにだけ、この配布元を使う」の意味
+# （他のパッケージを誤ってこちらから探さないようにする）
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 # ------------------------------------------------------------------------------
 # Ruff（Lint / フォーマッタ）
@@ -97,6 +133,13 @@ python_version = "3.13"
 strict = true
 # エラーの行にどのルールで引っかかったかを表示する（修正時に調べやすい）
 show_error_codes = true
+
+# OCR の任意の依存（ocr）は、CI では入れない。入っていない環境でも mypy が
+# 「モジュールが見つからない」で止まらないように、これらだけ見つからなくてもよいことにする。
+# YomiToku は型の情報を持たないので、入っている環境でも同じ扱いにする
+[[tool.mypy.overrides]]
+module = ["yomitoku", "yomitoku.*", "pillow_heif", "cv2", "numpy", "PIL", "PIL.*"]
+ignore_missing_imports = true
 
 # ------------------------------------------------------------------------------
 # pytest（テスト）
