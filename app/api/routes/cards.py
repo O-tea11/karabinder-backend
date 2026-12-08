@@ -220,12 +220,20 @@ def delete_card(card_id: int, db: DbSession) -> None:
         社内ツールで id を手で指定する場面があり、
         打ち間違いに気づけた方が安全だと判断した。
 
-    StaleDataError を 404 にする理由:
-        取得してから DELETE するまでの間に、他の人が同じ名刺を
-        削除していた場合、DELETE 文が 0 行に一致して
-        SQLAlchemy が StaleDataError を投げる。
-        そのままだと 500 になるが、利用者にとっては
-        「無い名刺を消そうとした」なので 404 が正しい。
+    取得してから DELETE するまでの間に行が消えていた場合:
+        DELETE 文が 0 行に一致するが、SQLAlchemy はここでは例外を
+        投げず、警告（SAWarning）を出すだけで処理を続ける。
+        そのため、このエンドポイントは 204 を返す。
+
+        編集（PATCH）と対応が違うのは、SQLAlchemy の挙動が違うため。
+        0 行に一致したとき、UPDATE は StaleDataError を投げるが、
+        DELETE は警告で済ませる。
+
+        204 のままにしているのは、利用者の目的（この名刺を消す）が
+        結果として達成されているため。誰が消したにせよ、
+        もうその名刺は存在しない。
+        存在確認（下の get_card）で先に弾けるのが大半なので、
+        ここに届くのは「確認した直後に消えた」ごく短い時間の競合だけ。
 
     関連データの扱い:
         今は cards を参照するテーブルが無いので、行を消すだけで済む。
@@ -237,8 +245,4 @@ def delete_card(card_id: int, db: DbSession) -> None:
     if card is None:
         raise _card_not_found(card_id)
 
-    try:
-        crud_card.delete_card(db, card)
-    except StaleDataError:
-        db.rollback()
-        raise _card_not_found(card_id) from None
+    crud_card.delete_card(db, card)

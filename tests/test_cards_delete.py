@@ -5,10 +5,13 @@ Issue #9 の完了条件を確認する。
     - 存在しない id では 404
 """
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
+from sqlalchemy.exc import SAWarning
 from sqlalchemy.orm import Session
 
+from app.crud import card as crud_card
 from app.models.card import Card
 
 
@@ -110,44 +113,116 @@ def test_delete_card_does_not_affect_other_cards(client: TestClient) -> None:
     assert client.get(f"/cards/{ids[2]}").status_code == 200
 
 
-def test_delete_card_removed_by_someone_else_returns_404(
+def _stale_card(client: TestClient, db_session: Session) -> Card:
+    """「route が存在を確認した直後に行が消えた」状態の Card を作る。
+
+    何を再現したいか:
+        route は get_card で存在を確認してから DELETE / UPDATE する。
+        その 2 つの文の間に別のトランザクションが同じ行を削除して
+        コミットすると、こちらの文は 0 行に一致し、SQLAlchemy が
+        StaleDataError を投げる。対処しないと 500 になる。
+
+    なぜ「生の SQL で消すだけ」では、この状態にならないのか:
+        get_db は 1 リクエストの最後に Session を close する。
+        close はセッションが抱えていたオブジェクトをすべて切り離すため、
+        次のリクエストでは識別マップ（キャッシュ）が空の状態から始まる。
+        つまり get_card の db.get() は必ず DB に SELECT を発行し、
+        行が無ければ素直に None を返す。
+        その場合は存在確認の分岐で 404 になり、StaleDataError までは届かない。
+
+        （「利用者が編集画面を開いたまま、別の人が削除した」という状況も
+        これに当たる。リクエストをまたぐと必ず SELECT が走るので、
+        存在確認だけで 404 になる。）
+
+    そこでこの関数は、
+        1. テスト側のセッションに Card を読み込む（＝「まだある」と見える）
+        2. 生の SQL で行だけを消す
+    の 2 段で、1 リクエストの中で起きる食い違いを作る。
+    呼び出し側はこのオブジェクトを get_card の戻り値に差し替える。
+    """
+    card_id = _create(client)
+    card = db_session.get(Card, card_id)
+    assert card is not None
+    db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
+    return card
+
+
+def test_delete_card_vanished_after_the_check_returns_204(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """存在を確認した直後に行が消えていた場合、204 が返ること。
+
+    DELETE 文が 0 行に一致しても、SQLAlchemy は例外を投げず
+    警告（SAWarning）を出すだけで処理を続ける。
+    編集（次のテスト）が StaleDataError で 404 になるのと対応が違うのは、
+    SQLAlchemy の挙動そのものが UPDATE と DELETE で違うため。
+
+    204 のままにしている理由:
+        利用者の目的（この名刺を消す）は結果として達成されている。
+        誰が消したにせよ、もうその名刺は存在しない。
+
+    monkeypatch を使う理由:
+        存在確認と DELETE の間に別のトランザクションを割り込ませることは、
+        テストが 1 つのトランザクションの中で動いている以上できない
+        （テスト内で INSERT した行は、まだコミットされていないので
+        他の接続からは見えず、消すこともできない）。
+
+        そこで get_card の戻り値だけを「行が消えた Card」に差し替えて、
+        route から見た状況を同じにする。
+        monkeypatch はテストの終了時に自動で元に戻すので、
+        他のテストには影響しない。
+    """
+    stale_card = _stale_card(client, db_session)
+
+    def fake_get_card(db: Session, card_id: int) -> Card:
+        return stale_card
+
+    monkeypatch.setattr(crud_card, "get_card", fake_get_card)
+
+    # 警告が出ること自体も仕様として押さえる（出なくなったら挙動が変わった合図）
+    with pytest.warns(SAWarning, match="expected to delete 1 row"):
+        response = client.delete(f"/cards/{stale_card.id}")
+
+    assert response.status_code == 204
+
+
+def test_update_card_vanished_after_the_check_returns_404(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """編集では、確認した直後に行が消えていると 404 になること。
+
+    UPDATE 文が 0 行に一致すると SQLAlchemy は StaleDataError を投げる。
+    対処しないと 500（サーバーの不具合）になってしまうので、
+    route で捕まえて 404 に翻訳している。
+
+    PR #38 のセルフレビューで挙げた指摘への対応。
+    削除が実装されたことで到達可能になったため、ここで一緒に確認する。
+    """
+    stale_card = _stale_card(client, db_session)
+
+    def fake_get_card(db: Session, card_id: int) -> Card:
+        return stale_card
+
+    monkeypatch.setattr(crud_card, "get_card", fake_get_card)
+
+    response = client.patch(f"/cards/{stale_card.id}", json={"company": "新しい会社"})
+
+    assert response.status_code == 404
+
+
+def test_delete_card_whose_row_is_already_gone_returns_404(
     client: TestClient, db_session: Session
 ) -> None:
-    """取得してから削除するまでの間に行が消えていた場合も 404 になること。
+    """生の SQL で行だけが消されていた場合も 404 になること。
 
-    何を再現しているか:
-        2 人が同じ名刺を同時に消そうとした状況。
-        route は get_card で存在を確認してから DELETE するため、
-        その間に行が消えると DELETE 文が 0 行に一致し、
-        SQLAlchemy が StaleDataError を投げる。
-        対処しないと 500（サーバーの不具合）になってしまう。
-
-    再現の仕組み:
-        生の SQL で行だけを消す。ORM を通さないので、Card オブジェクトは
-        セッションの識別マップ（キャッシュ）に残ったままになる。
-        そのため get_card は「まだある」と判断し、DELETE の段階で
-        初めて食い違いが分かる、という本番と同じ順序になる。
+    こちらは StaleDataError ではなく、存在確認（get_card が None）で
+    弾かれる経路を通る。上の 2 本とどちらの経路を通るかが違うので、
+    両方残している。
     """
     card_id = _create(client)
     db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
 
     response = client.delete(f"/cards/{card_id}")
-
-    assert response.status_code == 404
-
-
-def test_update_card_removed_by_someone_else_returns_404(
-    client: TestClient, db_session: Session
-) -> None:
-    """編集の途中で行が消えていた場合も、500 ではなく 404 になること。
-
-    PR #38 のセルフレビューで挙げた指摘への対応。
-    削除が実装されたことで到達可能になったため、ここで一緒に確認する。
-    """
-    card_id = _create(client)
-    db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
-
-    response = client.patch(f"/cards/{card_id}", json={"company": "新しい会社"})
 
     assert response.status_code == 404
 
