@@ -71,6 +71,17 @@ def create_card(payload: CardCreate, db: DbSession) -> CardRead:
 @router.get("")
 def list_cards(
     db: DbSession,
+    q: Annotated[
+        str | None,
+        Query(
+            max_length=100,
+            description=(
+                "検索語。氏名・よみ・会社名のいずれかに部分一致する名刺だけを返す。"
+                "英字の大文字小文字は区別しない。空または未指定なら全件"
+            ),
+            examples=["山田"],
+        ),
+    ] = None,
     limit: Annotated[
         int,
         Query(
@@ -107,8 +118,27 @@ def list_cards(
     戻り値を list[CardRead] にすると:
         FastAPI が「配列を返す」ことを OpenAPI に記載し、
         フロントの型生成でも CardRead[] になる。
+
+    検索を別のパス（/cards/search など）にしなかった理由:
+        返すもの（名刺の配列）も、並び順も、ページ分けの仕組みも
+        一覧とまったく同じで、違うのは「絞り込むかどうか」だけ。
+        パスを分けると、ページ分けや並び順を直すときに
+        2 か所を同じように直さなければならなくなる。
+
+        フロントから見ても、検索欄に文字を入れたら ?q= を足すだけで、
+        呼び先を切り替える必要がない。
+
+    max_length=100 を付けている理由:
+        極端に長い検索語は、絞り込みの役に立たないうえ、
+        全行に対する部分一致の比較を無駄に重くする。
+        入口で断る。
+
+    q が空文字のときに全件を返す理由:
+        検索欄を空にした状態は「全件を見たい」であって、
+        「空文字を含む名刺を探している」ではない。
+        空白だけの入力も同じ扱いにする（仕様書 CARD-24）。
     """
-    cards = crud_card.list_cards(db, limit=limit, offset=offset)
+    cards = crud_card.list_cards(db, q=q, limit=limit, offset=offset)
     return [CardRead.model_validate(card) for card in cards]
 
 
