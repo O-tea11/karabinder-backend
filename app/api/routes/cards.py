@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.crud import card as crud_card
 from app.db.session import DbSession
-from app.schemas.card import CardCreate, CardRead
+from app.schemas.card import CardCreate, CardRead, CardUpdate
 
 # prefix を付けると、各関数では "" や "/{card_id}" だけを書けばよい。
 # URL を変えるときに触るのがこの 1 行で済む。
@@ -126,3 +126,39 @@ def get_card(card_id: int, db: DbSession) -> CardRead:
             detail=f"名刺が見つかりません (id={card_id})",
         )
     return CardRead.model_validate(card)
+
+
+@router.patch(
+    "/{card_id}",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "指定した id の名刺が存在しない",
+        },
+    },
+)
+def update_card(card_id: int, payload: CardUpdate, db: DbSession) -> CardRead:
+    """名刺の一部を更新する。
+
+    PUT ではなく PATCH を使う理由:
+        PUT は「送った内容で資源を置き換える」という意味なので、
+        送らなかった項目は空になるのが本来の挙動。
+        名刺の編集で欲しいのは「会社名だけ直す」なので、
+        「送った項目だけを変える」PATCH が適切。
+
+        OCR の結果を人が直す画面では、変更した欄だけを送れば済む。
+        全項目を送り直す必要がないので、通信量も競合も減る。
+
+    404 を先に確認する理由:
+        存在しない id への編集は「作成」ではなく「間違い」として扱う。
+        PATCH で新規作成（upsert）もできる設計にすると、
+        id の指定ミスで知らないうちに名刺が増えてしまう。
+    """
+    card = crud_card.get_card(db, card_id)
+    if card is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"名刺が見つかりません (id={card_id})",
+        )
+
+    updated = crud_card.update_card(db, card, payload)
+    return CardRead.model_validate(updated)
