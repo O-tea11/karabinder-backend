@@ -146,3 +146,29 @@ def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
     db.commit()
     db.refresh(card)
     return card
+
+
+def delete_card(db: Session, card: Card) -> None:
+    """名刺を削除する（物理削除）。
+
+    物理削除にしている理由:
+        設計ドキュメント（docs/02-project-structure.md §9）のとおり、
+        行を実際に消す。deleted_at を立てる論理削除は、共有機能を
+        入れるときに再検討する。
+
+        論理削除にすると、すべての取得処理に
+        「WHERE deleted_at IS NULL」を書く必要があり、書き忘れた
+        1 か所から消したはずの名刺が見えてしまう。
+        今の規模では、消えていることが確実な物理削除の方が安全。
+
+    db.delete について:
+        「このオブジェクトを削除する予定」としてセッションに登録する。
+        実際の DELETE 文は commit のときに発行される（add と同じ考え方）。
+
+    戻り値を None にしている理由:
+        削除後のオブジェクトを返しても、DB にはもう存在しない。
+        使い道のない値を返さないことで、呼び出し側が
+        「消したものを参照してしまう」ことを防ぐ。
+    """
+    db.delete(card)
+    db.commit()
