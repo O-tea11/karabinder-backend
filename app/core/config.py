@@ -21,6 +21,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # local 以外の環境でこの値のまま起動しようとすると、Settings の検証で止まる（AUTH-18）。
 DEFAULT_JWT_SECRET_KEY = "local-development-only-jwt-secret-key-do-not-use-in-production"
 
+# ローカルの RustFS（docker-compose.yml の storage サービス）のシークレットキー。
+# JWT の鍵と同じく秘密ではなく、local 以外の環境では使えない（STG-03）。
+DEFAULT_STORAGE_SECRET_KEY = "karabinder-local-storage-secret"
+
 
 class Settings(BaseSettings):
     """環境変数から読み込む設定値。
@@ -98,9 +102,25 @@ class Settings(BaseSettings):
     # 上限を 30 日にしているのは、設定ミスで「事実上無期限」のトークンを出さないため
     access_token_expire_minutes: int = Field(default=60 * 24 * 7, ge=1, le=60 * 24 * 30)
 
+    # ---- オブジェクトストレージ（S3 互換）。仕様は docs/specs/storage.md §4 ----
+    #
+    # 名前を RUSTFS_ や S3_ ではなく STORAGE_ で始めているのは、本番で別の S3 互換の
+    # サービスに替えても、設定の名前を変えずに済むようにするため（docs/07-storage.md §3）。
+    # 既定値は docker-compose.yml の storage サービスに合わせてあり、.env が無くても動く。
+
+    # S3 API の URL。ローカルでは docker compose で起動した RustFS
+    storage_endpoint_url: str = "http://localhost:9000"
+    storage_access_key: str = "karabinder"
+    # local 以外の環境で既定値のまま起動しようとすると、下の検証で止まる（STG-03）
+    storage_secret_key: str = DEFAULT_STORAGE_SECRET_KEY
+    # S3 のバケット名の規則: 3〜63 文字、英小文字・数字・ハイフン、先頭と末尾は英小文字か数字
+    storage_bucket: str = Field(default="karabinder", pattern=r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$")
+    # S3 の署名に使うリージョン名。RustFS は値を問わないが、boto3 が必要とする
+    storage_region: str = "us-east-1"
+
     @model_validator(mode="after")
-    def _forbid_default_secret_key_outside_local(self) -> Self:
-        """local 以外の環境で、既定の署名鍵のまま起動させない（AUTH-18）。
+    def _forbid_default_secrets_outside_local(self) -> Self:
+        """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。
 
         なぜ model_validator なのか:
             「environment が local 以外なら」という、2 つのフィールドにまたがる条件を
@@ -110,10 +130,17 @@ class Settings(BaseSettings):
         ここで例外を出すと、Settings() を作る時点（＝アプリの起動時）で止まる。
         本番で「既定の鍵のまま動いていた」という事故を、動き出す前に防げる。
         """
-        if self.environment != "local" and self.jwt_secret_key == DEFAULT_JWT_SECRET_KEY:
+        if self.environment == "local":
+            return self
+        # 両方とも既定値のときに 1 つずつ直す手間を省くため、まとめて報告する
+        problems = []
+        if self.jwt_secret_key == DEFAULT_JWT_SECRET_KEY:
+            problems.append("JWT_SECRET_KEY（`openssl rand -hex 32` などで作った値を設定する）")
+        if self.storage_secret_key == DEFAULT_STORAGE_SECRET_KEY:
+            problems.append("STORAGE_SECRET_KEY（ストレージのサービスで発行した値を設定する）")
+        if problems:
             raise ValueError(
-                "JWT_SECRET_KEY が既定値のままです。"
-                "local 以外の環境では `openssl rand -hex 32` などで作った値を設定してください。"
+                "local 以外の環境で、次の設定が既定値のままです: " + "、".join(problems)
             )
         return self
 

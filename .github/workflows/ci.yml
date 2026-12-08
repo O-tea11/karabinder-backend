@@ -33,6 +33,23 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+      # S3 互換ストレージ（RustFS）。テストは本物のストレージに接続する（docs/specs/storage.md §6）。
+      # イメージと鍵は docker-compose.yml の storage サービスと同じにする。
+      # 接続先（localhost:9000）と鍵はアプリの既定値と同じなので、env での指定は要らない。
+      # テストは専用のバケットを自分で作るため、バケットを作る手順も要らない
+      storage:
+        image: rustfs/rustfs:1.0.7
+        env:
+          RUSTFS_ACCESS_KEY: karabinder
+          RUSTFS_SECRET_KEY: karabinder-local-storage-secret
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9000/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       # アプリと Alembic が参照する接続先。
       # services で起動した DB は localhost:5432 で見える

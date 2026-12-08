@@ -43,6 +43,7 @@ def test_health_reflects_overridden_settings() -> None:
         environment="staging",
         # local 以外では既定の署名鍵を使えないため、明示的に渡す（docs/specs/auth.md AUTH-18）
         jwt_secret_key="x" * 32,
+        storage_secret_key="storage-secret-for-test",
     )
 
     with TestClient(app) as client:
