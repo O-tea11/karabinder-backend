@@ -19,6 +19,7 @@ schemas/ との違い:
 
 from app.db.base import Base
 from app.models.card import Card
+from app.models.user import User
 
 # __all__ は「from app.models import * で何を公開するか」の指定。
 # ここに書いておくことで、import が使われていないように見えても
@@ -29,4 +30,4 @@ from app.models.card import Card
 #   モデルのクラスは import されて初めて Base に登録されるため、
 #   どこからも import されていないモデルは Alembic に見えず、
 #   マイグレーションを生成しても「テーブルを削除する」差分が出てしまう。
-__all__ = ["Base", "Card"]
+__all__ = ["Base", "Card", "User"]

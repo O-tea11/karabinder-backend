@@ -23,7 +23,12 @@ dependencies = [
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
     "psycopg[binary]>=3.3.9",
+    # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
+    # 選定理由は docs/05-auth.md §3.4
+    "pwdlib[argon2]>=0.4.2",
     "pydantic-settings>=2.16.0",
+    # JWT（アクセストークン）の発行と検証。選定理由は docs/05-auth.md §4.5
+    "pyjwt>=2.15.1",
     "sqlalchemy>=2.1.9",
 ]
 
