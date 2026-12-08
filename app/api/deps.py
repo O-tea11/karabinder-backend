@@ -5,6 +5,7 @@
 | oauth2_scheme | Authorization: Bearer ヘッダーからトークンを取り出す |
 | get_current_user | トークンを検証し、ログイン中のユーザーを返す |
 | CurrentUser | `user: CurrentUser` と引数に書くだけでログイン必須にする型の別名 |
+| get_job_queue / JobQueue | ジョブキュー（RQ の Queue）。テストで差し替えられるよう依存関係にする |
 
 トークンの検証はここ 1 か所だけに書く（AUTH-17）。
 各エンドポイントで個別に書くと、どこかで書き忘れたときに
@@ -15,11 +16,13 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
+from rq import Queue
 
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.crud import user as user_crud
 from app.db.session import DbSession
 from app.models.user import User
+from app.workers.queue import get_queue
 
 # Authorization: Bearer <token> からトークンを取り出す依存関係。
 #
@@ -64,3 +67,16 @@ def get_current_user(token: Annotated[str, Depends(oauth2_scheme)], db: DbSessio
 #   def read_me(user: CurrentUser) -> ...:
 # と書くだけで、トークンの検証とユーザーの取得が行われ、失敗すれば 401 になる
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_job_queue() -> Queue:
+    """ジョブキューを返す依存関係（JOB-12）。
+
+    route で get_queue() を直接呼ばずに依存関係にする理由:
+        テストで app.dependency_overrides[get_job_queue] を差し替えるだけで、
+        テスト用の Redis（DB 15）や、つながらない Redis に切り替えられる（get_db と同じ考え方）。
+    """
+    return get_queue()
+
+
+JobQueue = Annotated[Queue, Depends(get_job_queue)]

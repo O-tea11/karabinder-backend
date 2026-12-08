@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     # S3 の署名に使うリージョン名。RustFS は値を問わないが、boto3 が必要とする
     storage_region: str = "us-east-1"
 
+    # ---- ジョブキュー（Redis + RQ）。仕様は docs/specs/jobs.md §4 ----
+    #
+    # RQ がジョブを保存する Redis の URL。末尾の /0 は Redis の DB 番号（0〜15）。
+    # テストは /15 を使い、開発中のジョブ（/0）を消さないようにしている。
+    # rediss:// は TLS（暗号化）付きの接続。本番のマネージドサービスで使う
+    redis_url: str = Field(default="redis://localhost:6379/0", pattern=r"^rediss?://")
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。
