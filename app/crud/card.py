@@ -12,7 +12,7 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
@@ -51,8 +51,60 @@ def create_card(db: Session, payload: CardCreate) -> Card:
     return card
 
 
-def list_cards(db: Session, *, limit: int = 50, offset: int = 0) -> Sequence[Card]:
-    """名刺を新しい順に取得する。
+def _escape_like(term: str) -> str:
+    """LIKE / ILIKE のワイルドカードを打ち消して、文字そのものとして扱わせる。
+
+    なぜ必要か:
+        ILIKE のパターンでは % が「任意の文字列」、_ が「任意の 1 文字」を
+        表す。利用者が入力した文字列をそのまま埋め込むと、
+        「%」で検索した人に全件が返り、「山_太郎」で検索した人に
+        「山田太郎」が一致してしまう。
+
+        利用者は「% という文字を含む会社名」を探しているのであって、
+        パターンを書いているつもりはない。入力は文字として扱う。
+
+    打ち消しには、ILIKE の escape= に渡す文字（ここではバックスラッシュ）を
+    前に付ける。その文字そのものを最初に置き換えるのが要点で、
+    順番を逆にすると、% を打ち消すために足したバックスラッシュまで
+    後の処理で二重化してしまい、パターンが壊れる。
+    """
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def list_cards(
+    db: Session, *, q: str | None = None, limit: int = 50, offset: int = 0
+) -> Sequence[Card]:
+    """名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
+
+    検索の対象を 3 つに限っている理由:
+        名刺を探すときの手がかりは「名前」か「どこの会社の人か」。
+        全項目を対象にすると、たとえば「部長」で検索したときに
+        役職が部長の人が全員返ってきて、絞り込みにならない。
+        仕様書 docs/specs/cards.md の CARD-21 を参照。
+
+    ILIKE を使う理由:
+        LIKE の大文字小文字を区別しない版（PostgreSQL の機能）。
+        "yamada" でも "YAMADA" でも一致する。
+        英字の社名やメールアドレス風の表記で、入力の揺れを吸収できる。
+
+        Python 側で lower() して比較する方法もあるが、
+        それだと DB から全件を取り出してから絞ることになる。
+        絞り込みは DB に任せる方が、転送量も処理も少ない。
+
+    or_ を使う理由:
+        3 つの項目の「どれかに一致」を表す。and_ にすると
+        3 つすべてに含まれる名刺しか返らない。
+
+        name_kana と company は NULL を許す列だが、
+        NULL に対する ILIKE の結果は NULL（真ではない）になるため、
+        その名刺は単に一致しないものとして扱われる。
+        IS NULL の条件を足す必要はない。
+
+    ILIKE の速さについて:
+        前後に % が付くパターン（部分一致）では、既存の btree の
+        インデックス（ix_cards_name など）は使えない。全行を見る。
+        名刺が数千件のうちは問題にならないが、遅くなってきたら
+        pg_trgm 拡張と GIN インデックスを足す（別 Issue で扱う）。
 
     SQLAlchemy 2.0 の書き方:
         select(Card) で SELECT 文を組み立て、db.scalars() で実行する。
@@ -85,7 +137,22 @@ def list_cards(db: Session, *, limit: int = 50, offset: int = 0) -> Sequence[Car
         list_cards(db, 50, 0) と書けなくなるので、
         呼び出し側で limit と offset の順番を取り違えられない。
     """
-    stmt = select(Card).order_by(Card.created_at.desc(), Card.id.desc()).limit(limit).offset(offset)
+    stmt = select(Card)
+
+    # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
+    # 検索欄を空にした状態は「全件を見たい」であって、
+    # 「空文字を含む名刺を探している」ではない
+    if q is not None and q.strip():
+        pattern = f"%{_escape_like(q.strip())}%"
+        stmt = stmt.where(
+            or_(
+                Card.name.ilike(pattern, escape="\\"),
+                Card.name_kana.ilike(pattern, escape="\\"),
+                Card.company.ilike(pattern, escape="\\"),
+            )
+        )
+
+    stmt = stmt.order_by(Card.created_at.desc(), Card.id.desc()).limit(limit).offset(offset)
     return db.scalars(stmt).all()
 
 
