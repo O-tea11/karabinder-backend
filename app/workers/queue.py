@@ -75,7 +75,12 @@ def get_queue(settings: Settings | None = None) -> Queue:
 
 
 def enqueue(
-    func: Callable[..., Any], *args: Any, user_id: int, settings: Settings | None = None
+    func: Callable[..., Any],
+    *args: Any,
+    user_id: int,
+    settings: Settings | None = None,
+    queue: Queue | None = None,
+    job_id: str | None = None,
 ) -> Job:
     """ジョブをキューに積み、すぐに Job を返す（実行は worker が後で行う）。
 
@@ -85,14 +90,21 @@ def enqueue(
 
     func は「import できる名前」で Redis に保存され、worker がその名前で import して実行する。
     そのため、関数の中で定義したローカル関数やラムダは積めない。
+
+    queue: 積む先のキュー。API では依存関係（JobQueue）で受け取ったキューを渡す
+           （テストでテスト用の Redis に差し替えるため）。省略すると settings から作る。
+    job_id: ジョブ ID を自分で決めるときに渡す。OCR では、ジョブを積む前に
+            ジョブ ID を名刺に記録しておく必要があるため（docs/specs/card-ocr.md OCR-05）。
+            省略すると RQ が UUID を作る。
     """
-    return get_queue(settings).enqueue_call(
+    return (queue or get_queue(settings)).enqueue_call(
         func,
         args=args,
         timeout=JOB_TIMEOUT_SECONDS,
         result_ttl=JOB_RESULT_TTL_SECONDS,
         failure_ttl=JOB_FAILURE_TTL_SECONDS,
         meta={OWNER_META_KEY: user_id},
+        job_id=job_id,
     )
 
 

@@ -10,18 +10,24 @@
     crud には owner_id=user.id を渡し、ログイン中のユーザーの名刺だけを扱う。
 """
 
+import uuid
 from typing import Annotated
 
 from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
+from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser, StorageSettings
+from app.api.deps import CurrentUser, JobQueue, StorageSettings
 from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
 from app.db.session import DbSession
+from app.models.card import Card
 from app.schemas.card import CardCreate, CardRead, CardUpdate
+from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
+from app.workers.queue import enqueue
+from app.workers.tasks.ocr import run_card_ocr
 
 # prefix を付けると、各関数では "" や "/{card_id}" だけを書けばよい。
 # URL を変えるときに触るのがこの 1 行で済む。
@@ -337,8 +343,12 @@ def upload_card_image(
     user: CurrentUser,
     db: DbSession,
     storage_settings: StorageSettings,
+    queue: JobQueue,
 ) -> CardRead:
     """名刺画像をアップロードする。撮り直しでは古い画像を置き換える。
+
+    保存した後に OCR のジョブを積む（docs/specs/card-ocr.md §4.1）。OCR の結果は
+    名刺には書き込まず、GET /cards/{card_id}/ocr で下書きとして返す。
 
     仕様は docs/specs/card-image.md §4、理由は docs/11-card-image.md。
 
@@ -391,7 +401,27 @@ def upload_card_image(
         raise _storage_unavailable() from None
 
     updated = crud_card.set_card_image_key(db, card, key)
+    _enqueue_card_ocr(db, updated, user_id=user.id, queue=queue)
     return CardRead.model_validate(updated)
+
+
+def _enqueue_card_ocr(db: DbSession, card: Card, *, user_id: int, queue: JobQueue) -> None:
+    """名刺画像の OCR のジョブを積む（docs/specs/card-ocr.md OCR-05、06）。
+
+    ジョブ ID を先に作り、名刺に記録してから積む理由は crud_card.start_card_ocr を参照。
+
+    ジョブキュー（Redis）に接続できない場合:
+        画像の保存はもう成功しているので、アップロード自体は 200 で返す（OCR-06）。
+        OCR だけを「失敗」にしておき、利用者は手で入力するか、撮り直して再度試せる。
+        503 にすると「画像の保存に失敗した」と誤解され、撮り直しを繰り返させてしまう。
+    """
+    job_id = str(uuid.uuid4())
+    crud_card.start_card_ocr(db, card, job_id)
+    try:
+        enqueue(run_card_ocr, card.id, job_id, user_id=user_id, queue=queue, job_id=job_id)
+    except RedisError:
+        crud_card.update_card_ocr(db, card.id, job_id, status="failed")
+        db.refresh(card)
 
 
 @router.get(
@@ -448,3 +478,32 @@ def get_card_image(
         media_type=stored.content_type,
         headers={"Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.get(
+    "/{card_id}/ocr",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "名刺が存在しない、他のユーザーの名刺、または OCR を一度もしていない",
+        },
+    },
+)
+def get_card_ocr(card_id: int, user: CurrentUser, db: DbSession) -> CardOcrRead:
+    """名刺画像の OCR の状態と下書きを返す（docs/specs/card-ocr.md §6）。
+
+    スマホは画像のアップロード後、status が done か failed になるまでこれを呼び（ポーリング）、
+    done なら下書き（draft）を入力欄に入れて見せる。ユーザーが確認・修正した値は
+    PATCH /cards/{card_id} で送って確定する（下書きは名刺に書き込まない。OCR-19）。
+
+    GET /jobs/{job_id} ではなく名刺ごとの URL にしている理由:
+        スマホはジョブ ID を覚えておかなくても、名刺の ID だけで状態を確かめられる。
+        状態は DB（cards.ocr_status）に持っているので、Redis にも依存しない。
+    """
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
+    if card is None:
+        raise _card_not_found(card_id)
+    if card.ocr_status is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="OCR の結果がありません")
+
+    draft = CardOcrDraft.model_validate(card.ocr_draft) if card.ocr_draft is not None else None
+    return CardOcrRead.model_validate({"status": card.ocr_status, "draft": draft})

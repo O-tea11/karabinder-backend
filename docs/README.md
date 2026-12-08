@@ -16,6 +16,7 @@
 | 09 | [認可：自分の名刺だけを扱う](./09-authorization.md) | 認証と認可の違い、IDOR、持ち主を SQL の条件で絞る理由、他人のものに 404、Mass Assignment、外部キーと ON DELETE、既存データのマイグレーション |
 | 10 | [Phase 4: 会話記録](./10-phase4-conversations.md) | 1 対多の表し方、外部キーと relationship、ON DELETE CASCADE と passive_deletes、NOT NULL の決め方、varchar と text |
 | 11 | [名刺画像のアップロードと取得](./11-card-image.md) | multipart/form-data、画像の種類を先頭のバイト列で判定する理由、413 と 415、API が中継する方式と署名付き URL、キーの決め方、削除の順番 |
+| 12 | [名刺画像の OCR と項目の抽出](./12-card-ocr.md) | OCR と YomiToku、重いライブラリを任意の依存にする方法、Protocol で差し替える設計、ルールでの抽出（NFKC・phonenumbers）、下書き、撮り直しと古いジョブ（条件付きの UPDATE） |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 
