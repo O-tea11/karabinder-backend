@@ -111,7 +111,8 @@ def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
     exclude_unset=True が要点:
         model_dump() は既定で全項目を返すため、送られなかった項目も
         None として含まれてしまう。それをそのまま代入すると、
-        「会社名だけ直したいのに、他の項目が全部空になる」ことになる。
+        「一部の項目だけ直したいのに、送らなかった項目まで空になる」
+        ことになる。
 
             model_dump()                   → 10 項目すべて（未指定は None）
             model_dump(exclude_unset=True)  → 実際に送られた項目だけ
