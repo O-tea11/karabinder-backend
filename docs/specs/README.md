@@ -15,7 +15,7 @@
 | [オブジェクトストレージ（S3 互換）](./storage.md) | #18 | 実装済み |
 | [ジョブキュー（Redis + RQ）](./jobs.md) | #21 | 実装済み |
 | [名刺（cards）の API](./cards.md) | #6〜#10、#17 | レビュー待ち |
-| [会話記録（conversations）](./conversations.md) | #11 | レビュー待ち |
+| [会話記録（conversations）](./conversations.md) | #11、#12 | レビュー待ち |
 
 ## 書き方
 
