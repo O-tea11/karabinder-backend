@@ -1,7 +1,7 @@
-# ローカル開発用の PostgreSQL と S3 互換ストレージ（RustFS）を起動するための設定。
+# ローカル開発用の PostgreSQL・S3 互換ストレージ（RustFS）・Redis を起動するための設定。
 # 起動:   docker compose up -d
 # 状態:   docker compose ps
-# ログ:   docker compose logs db / docker compose logs storage
+# ログ:   docker compose logs db / storage / redis
 # 停止:   docker compose down          （データは残る）
 # 全消去: docker compose down -v       （volume も消すのでデータが消える）
 
@@ -77,9 +77,29 @@ services:
       timeout: 5s
       retries: 10
 
+  redis:
+    # ジョブキュー（RQ）の保存先。仕様は docs/specs/jobs.md §3、選定理由は docs/08-job-queue.md §3。
+    # 版を固定する理由は storage と同じ
+    image: redis:8.12.1-alpine
+
+    restart: unless-stopped
+
+    ports:
+      # ローカル専用なのでパスワードは設定しない。ホストの外には公開しない前提
+      - "6379:6379"
+
+    volumes:
+      # コンテナを作り直しても、待機中のジョブが消えないようにする
+      - redisdata:/data
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   pgdata:
   storagedata:
+  redisdata:
 
-# Redis（ジョブキュー用）は Phase 5 でここに追加する。
-# 現時点では使わないため、起動するサービスを増やさない。

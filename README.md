@@ -25,7 +25,7 @@ karabinder-backend/
 ├── .python-version           # 使う Python のバージョンを固定(uv が読む)
 ├── pyproject.toml            # 依存ライブラリ・ツール設定
 ├── uv.lock                   # 依存の厳密なバージョン(Git に含める)
-├── docker-compose.yml        # PostgreSQL(pgvector) と Redis をローカルで起動
+├── docker-compose.yml        # PostgreSQL(pgvector)・RustFS・Redis をローカルで起動
 ├── alembic.ini               # マイグレーション設定
 ├── alembic/versions/         # マイグレーションファイル
 ├── app/
@@ -75,7 +75,7 @@ AI エージェント（Claude Code、Codex など）向けの指示は [AGENTS.
 - **Python 3.13**（uv が自動で用意するので手動インストールは不要）
   - 3.14 以上は使えません。OCR 候補の YomiToku が `<3.14` を要求しているためです。
 - **uv**（パッケージ管理）
-- **Docker / Docker Compose**（PostgreSQL と Redis をローカルで動かすため）
+- **Docker / Docker Compose**（PostgreSQL・RustFS・Redis をローカルで動かすため）
 - **Git**
 
 ```powershell
@@ -92,22 +92,21 @@ winget install --id Docker.DockerDesktop
 
 ## セットアップ
 
-### 1. データベースとストレージを起動する
+### 1. データベース・ストレージ・Redis を起動する
 
 ```bash
 docker compose up -d
 ```
 
-次の 2 つが起動します。`docker compose ps` で状態、`docker compose logs db`（または `storage`）でログを確認できます。
+次の 3 つが起動します。`docker compose ps` で状態、`docker compose logs db`（または `storage`・`redis`）でログを確認できます。
 
 | サービス | 場所 | 用途 |
 |---|---|---|
 | PostgreSQL（pgvector 入り） | `localhost:5432` | 名刺・会話などのデータ |
 | RustFS（S3 互換ストレージ） | `localhost:9000`（管理画面は `http://localhost:9001`） | 名刺画像・録音 |
+| Redis | `localhost:6379` | ジョブキュー（OCR・文字起こしなどの重い処理を worker に渡す） |
 
 管理画面にはアクセスキー `karabinder`、シークレットキー `karabinder-local-storage-secret` でログインできます（ローカル専用の値です）。
-
-> Redis（ジョブキュー用）は Phase 5 で追加します。
 
 ### 2. 依存ライブラリをインストールする
 
@@ -152,6 +151,25 @@ uv run fastapi dev app/main.py
 | http://localhost:8000/docs | Swagger UI。ブラウザから API を試せる |
 | http://localhost:8000/openapi.json | OpenAPI 仕様（フロントの型生成に使う） |
 
+### 6. worker を起動する（ジョブを動かすとき）
+
+OCR や文字起こしのような時間のかかる処理は、API とは別のプロセス（worker）が実行します。
+ジョブを動かすときは、開発サーバーとは**別のターミナル**で起動してください。
+
+```bash
+uv run python -m app.workers
+```
+
+Ctrl+C で止まります。worker を起動していなくても API は動きますが、ジョブは「待機中」のまま進みません。
+
+動作確認用のサンプルのジョブも用意しています。ユーザー ID を指定して積み、表示されたジョブ ID を、そのユーザーでログインして `GET /jobs/{job_id}` で確かめます。
+
+```bash
+uv run python -m app.workers.tasks.ping 1 hello
+```
+
+仕組みは [docs/08-job-queue.md](docs/08-job-queue.md) を参照してください。
+
 ### フロントエンド側の型生成
 
 フロント担当は、起動中のバックエンドから TypeScript の型を生成できます。
@@ -184,7 +202,7 @@ uv run mypy app              # 型チェック
 uv run pytest                # テスト
 ```
 
-> テストは本物の PostgreSQL に接続します。事前に `docker compose up -d` と
+> テストは本物の PostgreSQL・RustFS・Redis に接続します。事前に `docker compose up -d` と
 > `uv run alembic upgrade head` を実行してください。DB が無いと `/health/db` の
 > テストが失敗します。
 

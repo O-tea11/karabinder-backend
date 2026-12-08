@@ -50,6 +50,19 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+      # ジョブキュー（RQ）の保存先。docker-compose.yml と同じ版に固定する。
+      # 接続先（localhost:6379）はアプリの既定値と同じなので、env での指定は要らない。
+      # テストは DB 15 を使い、テストごとに空にする（docs/specs/jobs.md §9）
+      redis:
+        image: redis:8.12.1-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       # アプリと Alembic が参照する接続先。
       # services で起動した DB は localhost:5432 で見える
