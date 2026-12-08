@@ -39,7 +39,11 @@ def test_rejects_short_secret_key(environment: str) -> None:
 
 def test_non_local_accepts_strong_secret_key() -> None:
     settings = Settings(  # type: ignore[call-arg]
-        _env_file=None, environment="production", jwt_secret_key=STRONG_KEY
+        _env_file=None,
+        environment="production",
+        jwt_secret_key=STRONG_KEY,
+        # local 以外ではストレージの鍵も既定値を使えない（docs/specs/storage.md STG-03）
+        storage_secret_key="storage-secret-for-test",
     )
 
     assert settings.jwt_secret_key == STRONG_KEY

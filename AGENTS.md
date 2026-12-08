@@ -24,7 +24,7 @@ AI エージェント（Claude Code、Codex など）がこのリポジトリで
 ## チェック（PR の前に必ず通す。CI と同じ）
 
 ```bash
-docker compose up -d            # テストは本物の PostgreSQL に接続する（モックしない）
+docker compose up -d            # テストは本物の PostgreSQL と RustFS に接続する（モックしない）
 uv run alembic upgrade head
 uv run ruff check .
 uv run ruff format --check .

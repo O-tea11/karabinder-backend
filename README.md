@@ -92,14 +92,20 @@ winget install --id Docker.DockerDesktop
 
 ## セットアップ
 
-### 1. データベースを起動する
+### 1. データベースとストレージを起動する
 
 ```bash
 docker compose up -d
 ```
 
-PostgreSQL（pgvector 入り）が `localhost:5432` で起動します。
-`docker compose ps` で状態、`docker compose logs db` でログを確認できます。
+次の 2 つが起動します。`docker compose ps` で状態、`docker compose logs db`（または `storage`）でログを確認できます。
+
+| サービス | 場所 | 用途 |
+|---|---|---|
+| PostgreSQL（pgvector 入り） | `localhost:5432` | 名刺・会話などのデータ |
+| RustFS（S3 互換ストレージ） | `localhost:9000`（管理画面は `http://localhost:9001`） | 名刺画像・録音 |
+
+管理画面にはアクセスキー `karabinder`、シークレットキー `karabinder-local-storage-secret` でログインできます（ローカル専用の値です）。
 
 > Redis（ジョブキュー用）は Phase 5 で追加します。
 
@@ -126,6 +132,12 @@ uv run alembic upgrade head
 ```
 
 DB にテーブルを作成します。`alembic current` で適用状況を確認できます。
+
+続けて、ストレージにバケット（ファイルを入れる入れ物）を作ります。何度実行しても問題ありません。
+
+```bash
+uv run python -m app.core.storage
+```
 
 ### 5. 開発サーバーを起動する
 

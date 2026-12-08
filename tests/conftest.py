@@ -16,12 +16,16 @@ conftest.py は pytest が自動で読み込む特殊なファイル。
     仕組みを用意している（下記 db_session）。
 """
 
+import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings, get_settings
+from app.core.storage import ensure_bucket, get_client
 from app.db.engine import engine
 from app.db.session import get_db
 from app.main import create_app
@@ -104,3 +108,39 @@ def client(db_session: Session) -> Iterator[TestClient]:
 
     with TestClient(app) as test_client:
         yield test_client
+
+
+# テスト専用のバケット。開発中に置いたファイル（karabinder バケット）を汚さないため
+TEST_STORAGE_BUCKET = "karabinder-test"
+
+
+@dataclass(frozen=True)
+class StorageTestContext:
+    """ストレージのテストで使う設定と、キーの作り方。"""
+
+    settings: Settings
+    prefix: str
+
+    def key(self, name: str) -> str:
+        """このテストだけの接頭辞を付けたキーを返す（他のテストとぶつからない）。"""
+        return f"{self.prefix}/{name}"
+
+
+@pytest.fixture
+def storage() -> Iterator[StorageTestContext]:
+    """テスト用のバケットを用意し、テストが終わったら置いたオブジェクトを消す。
+
+    DB の db_session と同じく「テストの後に何も残さない」ための仕組み。
+    ストレージにはロールバックが無いので、テストごとにランダムな接頭辞を決め、
+    最後にその接頭辞のオブジェクトをすべて消す。仕様は docs/specs/storage.md §7。
+    """
+    settings = get_settings().model_copy(update={"storage_bucket": TEST_STORAGE_BUCKET})
+    ensure_bucket(settings=settings)
+    context = StorageTestContext(settings=settings, prefix=f"test-{uuid.uuid4().hex}")
+    try:
+        yield context
+    finally:
+        client = get_client(settings)
+        listed = client.list_objects_v2(Bucket=TEST_STORAGE_BUCKET, Prefix=context.prefix)
+        for item in listed.get("Contents", []):
+            client.delete_object(Bucket=TEST_STORAGE_BUCKET, Key=item["Key"])

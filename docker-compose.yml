@@ -1,7 +1,7 @@
-# ローカル開発用の PostgreSQL を起動するための設定。
+# ローカル開発用の PostgreSQL と S3 互換ストレージ（RustFS）を起動するための設定。
 # 起動:   docker compose up -d
 # 状態:   docker compose ps
-# ログ:   docker compose logs db
+# ログ:   docker compose logs db / docker compose logs storage
 # 停止:   docker compose down          （データは残る）
 # 全消去: docker compose down -v       （volume も消すのでデータが消える）
 
@@ -44,8 +44,42 @@ services:
       timeout: 5s
       retries: 10
 
+  storage:
+    # 名刺画像や録音を置く S3 互換のオブジェクトストレージ。仕様は docs/specs/storage.md §3。
+    # MinIO はメンテナンスが終了したため、Apache-2.0 の RustFS を使う（docs/07-storage.md §4）。
+    # latest ではなく版を固定し、開発者ごと・CI で同じものを使う
+    image: rustfs/rustfs:1.0.7
+
+    restart: unless-stopped
+
+    environment:
+      # S3 API の鍵。ローカル専用の値（.env の STORAGE_ACCESS_KEY / STORAGE_SECRET_KEY の既定値と同じ）。
+      # 本番では使わない（app/core/config.py が local 以外での既定値の使用を止める）
+      RUSTFS_ACCESS_KEY: karabinder
+      RUSTFS_SECRET_KEY: karabinder-local-storage-secret
+      # ブラウザで http://localhost:9001 を開くと、上の鍵でログインしてバケットの中身を見られる
+      RUSTFS_CONSOLE_ENABLE: "true"
+
+    ports:
+      - "9000:9000"   # S3 API（アプリが使う）
+      - "9001:9001"   # 管理画面
+
+    volumes:
+      # 名前付き volume にする理由は db と同じ（Windows のファイル権限の問題を避ける）。
+      # RustFS は root ではないユーザー（UID 10001）で動くが、名前付き volume は
+      # イメージ内の /data の所有者を引き継ぐので、権限の設定は要らない
+      - storagedata:/data
+
+    healthcheck:
+      # S3 API が応答できる状態かを確認する（イメージに curl が入っている）
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   pgdata:
+  storagedata:
 
 # Redis（ジョブキュー用）は Phase 5 でここに追加する。
 # 現時点では使わないため、起動するサービスを増やさない。
