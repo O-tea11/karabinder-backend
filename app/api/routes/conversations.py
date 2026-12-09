@@ -31,7 +31,12 @@ from app.api.deps import CurrentUser
 from app.crud import card as crud_card
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
-from app.schemas.conversation import ConversationCreate, ConversationRead, ConversationUpdate
+from app.schemas.conversation import (
+    ConversationCreate,
+    ConversationRead,
+    ConversationSummaryRead,
+    ConversationUpdate,
+)
 
 router = APIRouter(tags=["conversations"])
 
@@ -107,20 +112,46 @@ def create_conversation(
 
 
 @router.get("/cards/{card_id}/conversations", responses=_CARD_NOT_FOUND)
-def list_conversations(card_id: int, user: CurrentUser, db: DbSession) -> list[ConversationRead]:
-    """名刺の会話記録を新しい順に取得する。
+def list_conversations(
+    card_id: int, user: CurrentUser, db: DbSession
+) -> list[ConversationSummaryRead]:
+    """名刺の会話記録を新しい順に取得する。文字起こしは含まない。
 
     0 件でも 404 にしない理由:
         「この名刺の会話記録の一覧」は名刺がある限り存在していて、
         その中身が空であるだけ。名刺そのものが無い場合だけ 404 にする
         （名刺の一覧と同じ考え方。CARD-20）。
+
+    文字起こしを含めない理由:
+        transcript は上限のない列で、1 時間の会話なら数万文字になる。
+        一覧に含めると応答の大きさに上限が無くなる（実測で約 3.0 MB）。
+        一覧で読むのは要約なので、全文は 1 件取得で返す
+        （docs/10-phase4-conversations.md 3.1）。
     """
     card = crud_card.get_card(db, card_id, owner_id=user.id)
     if card is None:
         raise _card_not_found(card_id)
 
     conversations = crud_conversation.list_conversations(db, card_id=card_id)
-    return [ConversationRead.model_validate(c) for c in conversations]
+    return [ConversationSummaryRead.model_validate(c) for c in conversations]
+
+
+@router.get("/conversations/{conversation_id}", responses=_CONVERSATION_NOT_FOUND)
+def get_conversation(conversation_id: int, user: CurrentUser, db: DbSession) -> ConversationRead:
+    """会話記録を 1 件取得する。文字起こしの全文を含む。
+
+    このエンドポイントがある理由:
+        一覧と名刺の詳細は文字起こしを含まない（応答が大きくなるため）。
+        「全文を見る」を押したときだけ、ここから取得する。
+
+    パスに card_id を含めない理由:
+        会話記録の id は全体で一意なので要らない。
+        持ち主の確認は、crud 側で cards と JOIN して行う（CONV-13）。
+    """
+    conversation = crud_conversation.get_conversation(db, conversation_id, owner_id=user.id)
+    if conversation is None:
+        raise _conversation_not_found(conversation_id)
+    return ConversationRead.model_validate(conversation)
 
 
 @router.patch("/conversations/{conversation_id}", responses=_CONVERSATION_NOT_FOUND)

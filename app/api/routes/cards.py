@@ -21,7 +21,7 @@ from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
 from app.db.session import DbSession
-from app.schemas.card import CardCreate, CardRead, CardUpdate
+from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 
 # prefix を付けると、各関数では "" や "/{card_id}" だけを書けばよい。
 # URL を変えるときに触るのがこの 1 行で済む。
@@ -177,7 +177,7 @@ def list_cards(
         },
     },
 )
-def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardRead:
+def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardDetailRead:
     """名刺を 1 件取得する。
 
     card_id の取得元:
@@ -196,11 +196,21 @@ def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardRead:
         書かないと /docs に 404 が出てこない。
         フロントは OpenAPI から型を生成するので、
         「404 がありうる」ことを仕様として明示しておく必要がある。
+
+    会話記録を含めて返す理由:
+        名刺を開いたときに「この人と何を話したか」を 1 回のリクエストで
+        表示できるようにする（CARD-53）。
+        一覧（GET /cards）には含めない。人数が増えるほど重くなるうえ、
+        一覧で要るのは「誰がいるか」だけ。
+
+        文字起こし（transcript）は含めない。この画面はいちばんよく開くので、
+        全文を載せると開くたびに数 MB を転送することになる。
+        全文は GET /conversations/{id} で取得する。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
+    card = crud_card.get_card_with_conversations(db, card_id, owner_id=user.id)
     if card is None:
         raise _card_not_found(card_id)
-    return CardRead.model_validate(card)
+    return CardDetailRead.model_validate(card)
 
 
 @router.patch(
