@@ -19,7 +19,7 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 from collections.abc import Sequence
 
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.card import Card
 from app.schemas.card import CardCreate, CardUpdate
@@ -194,6 +194,43 @@ def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
     """
     stmt = select(Card).where(Card.id == card_id, Card.owner_id == owner_id)
     return db.scalars(stmt).one_or_none()
+
+
+def get_card_with_conversations(db: Session, card_id: int, *, owner_id: int) -> Card | None:
+    """名刺を 1 件取得する。会話記録も一緒に読み込む。
+
+    selectinload を使う理由（N+1 問題）:
+        何も指定しないと、card.conversations に触れた瞬間に
+        SQLAlchemy が別の SELECT を発行する（遅延読み込み）。
+        名刺 1 件なら問い合わせは 2 回で済むが、一覧で 50 件の名刺について
+        会話記録を読むと「1 回（名刺の一覧）+ 50 回（各名刺の会話記録）」= 51 回になる。
+        これを N+1 問題と呼ぶ。
+
+        selectinload は、必要な名刺を取ったあとで
+        「その名刺に属する会話記録」をまとめて 1 回で取る。
+
+            SELECT * FROM cards WHERE id = :id AND owner_id = :owner_id
+            SELECT * FROM conversations WHERE card_id IN (:id)
+
+        会話記録が 1 件でも 100 件でも、問い合わせは 2 回のままになる。
+
+    joinedload（JOIN で 1 回にまとめる方式）を選ばなかった理由:
+        1 対多で JOIN すると、名刺の列が会話記録の件数ぶん繰り返されて返る
+        （名刺 1 件 × 会話記録 100 件 = 100 行、名刺の内容が 100 回）。
+        会話記録の件数が増えるほど無駄が増えるため、
+        「件数が読めない 1 対多」では selectinload が向く。
+        1 対 1 や多対 1（名刺 → 持ち主など）では joinedload が向く。
+
+    get_card と分けている理由:
+        編集・削除は会話記録を使わないので、読み込む必要がない。
+        常に読み込む作りにすると、使わない問い合わせが毎回 1 回増える。
+    """
+    stmt = (
+        select(Card)
+        .options(selectinload(Card.conversations))
+        .where(Card.id == card_id, Card.owner_id == owner_id)
+    )
+    return db.scalars(stmt).first()
 
 
 def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:

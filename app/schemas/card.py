@@ -22,6 +22,8 @@ from datetime import datetime
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field, field_validator
 
+from app.schemas.conversation import ConversationSummaryRead
+
 
 class CardBase(BaseModel):
     """作成と出力で共通する項目。
@@ -156,6 +158,32 @@ class CardRead(CardBase):
         if self.image_key is None:
             return None
         return f"/cards/{self.id}/image"
+
+
+class CardDetailRead(CardRead):
+    """GET /cards/{id} が返す形。名刺に会話記録を加えたもの。
+
+    一覧（GET /cards）と分けている理由:
+        一覧に会話記録を含めると、名刺 1 件につき会話記録の配列が付き、
+        人数が増えるほど応答が重くなる（仕様書 cards.md CARD-53）。
+        一覧で要るのは「誰がいるか」で、会話の中身は詳細を開いてから。
+
+    ConversationSummaryRead を使う理由:
+        文字起こし（transcript）を含まない形。詳細はいちばんよく開く画面なので、
+        ここに全文を載せると開くたびに数 MB を転送することになる。
+        全文は GET /conversations/{id} で取得する
+        （docs/10-phase4-conversations.md 3.1）。
+
+    並び順:
+        met_at の降順（同じ値のときは id の降順）。
+        モデルの Card.conversations に order_by を書いてあるので、
+        ここでは並べ替えを指定していない。
+    """
+
+    conversations: list[ConversationSummaryRead] = Field(
+        default_factory=list,
+        description="この名刺の会話記録（会った日時の降順）。文字起こしは含まない",
+    )
 
 
 class CardUpdate(BaseModel):

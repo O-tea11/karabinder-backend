@@ -202,7 +202,18 @@
 
 ---
 
-## 11. テスト
+## 11. 詳細に会話記録を含める（#13）
+
+- **CARD-53** `GET /cards/{card_id}` の応答に `conversations`（この名刺の会話記録の配列）を含める。出力の形は `CardDetailRead` とする。
+- **CARD-54** 一覧（`GET /cards`）には `conversations` を含めない。出力の形は `CardRead` のままとする。
+- **CARD-55** `conversations` の並び順は `met_at` の降順（同じ値のときは `id` の降順）とする。
+- **CARD-56** `conversations` の各要素は文字起こし（`transcript`）を含まない（[conversations.md](./conversations.md) CONV-27）。
+- **CARD-57** 会話記録が 0 件のときは、項目を省略せず空の配列を返す。
+- **CARD-58** 会話記録は `selectinload` で先に読み込む。名刺を取得したあとに会話記録へ触れて読み込む形（遅延読み込み）にしない。
+
+---
+
+## 12. テスト
 
 本物の PostgreSQL に接続して確認する（モックしない）。
 
@@ -213,19 +224,21 @@
 | `tests/test_cards_update.py` | 編集（CARD-30〜36） |
 | `tests/test_cards_delete.py` | 削除（CARD-38〜41）、CARD-37 |
 | `tests/test_cards_search.py` | 検索（CARD-21〜28） |
+| `tests/test_card_detail.py` | 詳細に含める会話記録（CARD-53〜58） |
 | `tests/test_cards_owner.py` | 持ち主（CARD-43〜51） |
 
 名刺のテストは、ログイン済みのクライアント（`tests/conftest.py` の `auth_client`）を使う。
 
-- **CARD-42** エンドポイントを追加・変更したときは、`/openapi.json` に載ることをテストで固定する（フロントの型生成の前提になるため）。
+- **CARD-59** エンドポイントを追加・変更したときは、`/openapi.json` に載ることをテストで固定する（フロントの型生成の前提になるため）。
 
 ---
 
-## 12. 変更履歴
+## 13. 変更履歴
 
 | 日付 | 内容 |
 |---|---|
 | 2026-12-08 | 初版（#6〜#9 の実装済みの内容と、#10 の検索を記載） |
 | 2026-12-08 | セルフレビューで修正: CARD-12 を実装どおりに（表記のオフセットは DB の設定で変わる）、CARD-23 を ASCII に限定し、6.1 に現状の制限を追加 |
+| 2026-12-09 | #13 の内容（第 11 章 CARD-53〜CARD-58）を追加。CARD-42 を CARD-59 に振り直した |
 | 2026-12-08 | #17: 第 10 章（持ち主）を追加。全エンドポイントをログイン必須にし、他のユーザーの名刺は 404。第 2 章に `owner_id`、各章の応答に 401 を追加 |
 | 2026-12-08 | #19: `image_url` 列を `image_key` に変え、入力から外す。出力の `image_url` は API が組み立てる。削除で画像も消す（詳細は card-image.md） |

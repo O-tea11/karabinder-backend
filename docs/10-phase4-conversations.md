@@ -6,7 +6,7 @@
 |---|---|---|
 | #11 | `conversations` テーブルを追加する | 完了 |
 | #12 | 名刺に会話記録を追加・取得できるようにする | 完了 |
-| #13 | 名刺の詳細に会話記録を含めて返す | 未着手 |
+| #13 | 名刺の詳細に会話記録を含めて返す | 完了 |
 | #14 | 名刺一覧に「最後に会った日」を含めて、その順に並べる | 未着手 |
 | #15 | 名刺にメモを追加・編集・削除できるようにする | 未着手 |
 
@@ -438,6 +438,162 @@ DELETE 2 回目                        → 404
 - **mypy の推論は狭いことがある。** `dict` は不変なので、求められる型を注釈で宣言する。
 - **上限のない列を一覧に載せると、一覧の応答に上限が無くなる。** 列の型の判断と、どこで返すかの判断は別（2.8）。
 
-### 次（Issue #13）
+## Issue #13: 名刺の詳細に会話記録を含めて返す
 
-`GET /cards/{id}` の応答に会話記録を含めて返します。ここで #11 の `Card.conversations` が活きますが、**N+1 問題**（名刺 1 件ごとに会話記録を引く問い合わせが増える）を避けるための読み込み方（`selectinload` など）を考える必要があります。
+`GET /cards/{id}` の応答に会話記録を含めました。あわせて、#12 のセルフレビューで未解決にしていた「一覧の応答が 3 MB になる」問題も解決しています。
+
+### 触ったファイル
+
+| ファイル | 変更 |
+|---|---|
+| `app/schemas/conversation.py` | `ConversationSummaryRead`（文字起こしなし）を追加し、`ConversationRead` がそれを継承する形にした |
+| `app/schemas/card.py` | `CardDetailRead`（`CardRead` + `conversations`）を追加 |
+| `app/crud/card.py` | `get_card_with_conversations()` を追加（`selectinload`） |
+| `app/api/routes/cards.py` | `GET /cards/{id}` が `CardDetailRead` を返すようにした |
+| `app/api/routes/conversations.py` | 一覧を軽い形に変え、`GET /conversations/{id}` を追加 |
+| `tests/test_card_detail.py` | 新規。10 本 |
+| `tests/test_conversations_api.py` | 出力の形の変更に合わせて修正し、1 件取得のテストを追加 |
+
+### 3.1 出力を 2 つの形に分けた
+
+#12 のセルフレビューで見つけた「一覧が文字起こしを全件含む」問題への対応です。実測で **5 万文字 × 20 件 = 約 3.0 MB** でした。
+
+```
+ConversationSummaryRead   文字起こしなし   一覧、名刺の詳細
+ConversationRead          文字起こしあり   1 件取得、追加、編集
+```
+
+継承の向きが要点です。**軽い形を基本にして、全文つきがそれを継承**します。
+
+```python
+class ConversationSummaryRead(BaseModel):
+    ...                      # transcript 以外の全項目
+
+class ConversationRead(ConversationSummaryRead):
+    transcript: str | None   # 1 項目足す
+```
+
+逆向き（全部入りから 1 項目減らす）はできません。Pydantic や dataclass の継承は**項目を足す方向にしか働かない**ので、「減らした形」が必要なら、少ない方を親にします。
+
+全文を見るための `GET /conversations/{id}` を足しました。これで「一覧は軽く、全文は押したときだけ」という形になります。
+
+### 3.2 一覧と詳細で形を分ける
+
+`GET /cards`（一覧）と `GET /cards/{id}`（詳細）で返す形を分けました。
+
+| エンドポイント | 形 | 会話記録 |
+|---|---|---|
+| `GET /cards` | `CardRead` | 含まない |
+| `GET /cards/{id}` | `CardDetailRead` | 含む（文字起こしなし） |
+
+一覧に会話記録を含めると、**名刺 1 件につき会話記録の配列が付きます**。50 人の名刺を一覧すれば 50 人分の会話記録が応答に入ります。一覧で知りたいのは「誰がいるか」で、話した内容は詳細を開いてからです。
+
+`CardDetailRead` が `CardRead` を継承しているので、名刺側の項目が増えたときに両方に書く必要はありません。
+
+会話記録が 0 件のときは、**項目を省略せず空の配列**を返します（`CARD-57`）。項目が無いときと空のときで形が変わると、フロントが「`conversations` が無い場合」の分岐を書かなければなりません。
+
+### 3.3 `selectinload` ─ N+1 問題
+
+何も指定しないと、`card.conversations` に触れた瞬間に SQLAlchemy が別の `SELECT` を発行します（**遅延読み込み**）。
+
+```python
+stmt = select(Card).options(selectinload(Card.conversations)).where(...)
+```
+
+`selectinload` を付けると、名刺を取ったあとに「その名刺に属する会話記録」をまとめて 1 回で取ります。
+
+```sql
+SELECT * FROM cards WHERE id = :id AND owner_id = :owner_id
+SELECT * FROM conversations WHERE card_id IN (:id) ORDER BY met_at DESC, id DESC
+```
+
+#### `joinedload` を選ばなかった理由
+
+`joinedload` は `JOIN` で 1 回にまとめる方式です。1 対多では**名刺の列が会話記録の件数ぶん繰り返されて**返ります（名刺 1 件 × 会話記録 100 件 = 100 行、名刺の内容が 100 回）。件数が増えるほど無駄が増えるので、**件数が読めない 1 対多では `selectinload`**、1 対 1 や多対 1（名刺 → 持ち主など）では `joinedload` が向きます。
+
+#### `get_card` と分けた理由
+
+編集・削除は会話記録を使わないので、読み込む必要がありません。常に読み込む作りにすると、使わない問い合わせが毎回 1 回増えます。
+
+### 3.4 N+1 のテストが「通ってしまった」話
+
+ここが今回いちばんの学びでした。Issue の完了条件は次のとおりです。
+
+> `selectinload` で読み込み、会話の件数が増えても発行される SQL の数が増えない（N+1 にならない）ことをテストで確認する。
+
+そこで、SQLAlchemy の `before_cursor_execute` イベントで `SELECT` を数え、「会話記録 1 件のとき」と「10 件のとき」で数が同じことを確かめるテストを書きました。通りました。
+
+**念のため `selectinload` を外して実行したら、やはり通りました。**
+
+理由を考えると当然でした。**1 枚の名刺では、遅延読み込みでも会話記録の `SELECT` は 1 回だけ**です。件数ぶん走るのは「複数の名刺について会話記録を読む」場合です。つまり、
+
+```
+名刺 1 枚 + selectinload … SELECT 2 回
+名刺 1 枚 + 遅延読み込み … SELECT 2 回（タイミングが違うだけ）
+```
+
+完了条件の文面は満たしているのに、**`selectinload` が効いているかは何も確かめていませんでした**。
+
+#### 書き直したテスト
+
+crud から返ってきたオブジェクトに触れたときに、**SQL が 1 本も出ないこと**を確かめる形にしました。
+
+```python
+card = crud_card.get_card_with_conversations(db_session, card_id, owner_id=...)
+
+with count_selects() as statements:
+    loaded = list(card.conversations)
+
+assert statements == []      # selectinload を外すとここで SELECT が走る
+```
+
+`selectinload` を外して実行し、**今度は落ちること**を確認しました。
+
+```
+AssertionError: 会話記録に触れたときに SELECT が走った:
+['SELECT conversations.id, ... FROM conversations WHERE %(param_1)s::INTEGER = conversations.card_id ...']
+```
+
+件数を比べるテストも、限界を docstring に書いたうえで残しています（完了条件そのものの確認になるため）。
+
+#### これが効いていないと何が起きるか
+
+1 枚なら動きますが、**「複数の名刺について会話記録を読む」処理を書いた瞬間に N+1 になります**（#14 の「最後に会った日」順がまさにそれです）。また、セッションを閉じたあとに触ると `DetachedInstanceError` で失敗します。
+
+**引き出せること**は、「完了条件の文面を満たすテストと、意図を守るテストは別」ということです。Issue #9 で「わざと壊して落ちるか見る」を学びましたが、今回はそれを実際にやって助かりました。
+
+### 3.5 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（40 ファイル） |
+| `uv run pytest` | 229 件成功（今回追加は 15 件） |
+| `uv run alembic check` | 新しい差分なし（DB の構造は変えていない） |
+
+サーバーを起動し、会話記録 3 件（met_at がばらばら）の名刺で確認しました。
+
+```
+GET /cards/{id}        → conversations: 3 件、並びは 12/15, 12/08, 12/01（met_at の降順）
+                          項目: audio_url, card_id, created_at, event_name, id,
+                                met_at, summary, updated_at
+                          transcript を含む: False
+GET /cards             → conversations を含む: False
+GET /conversations/{id} → transcript: "全文 2026-12-15 を …"（全文が返る）
+会話記録 0 件の名刺     → conversations: []
+GET /conversations/999999 → 404 ／ 未ログイン → 401
+```
+
+### 3.6 この Issue で学んだこと
+
+- **「減らした形」が必要なら、少ない方を親にする。** 継承は項目を足す方向にしか働かない。
+- **一覧と詳細で返す形を分ける。** 一覧で知りたいのは「誰がいるか」だけ。
+- **0 件は項目を省略せず空の配列。** 形が変わるとフロントに分岐が増える。
+- **1 対多は `selectinload`、1 対 1 や多対 1 は `joinedload`。** `JOIN` は親の列を子の件数ぶん繰り返す。
+- **必要なときだけ読み込む。** 編集・削除は会話記録を使わないので、取得を分ける。
+- **完了条件を満たすテストと、意図を守るテストは別。** 件数を比べるだけでは `selectinload` の有無が分からなかった。
+- **わざと壊して落ちるか見る。** 今回はそれで、テストが何も守っていないことに気づけた。
+
+### 次（Issue #14）
+
+名刺一覧に「最後に会った日」を含めて、その順に並べます。**ここで初めて「複数の名刺について会話記録を読む」ことになるので、3.4 で触れた本物の N+1 が問題になります**。会話記録の配列を読むのではなく、SQL の集約（`MAX(met_at)`）で 1 回の問い合わせにまとめる形になる見込みです。

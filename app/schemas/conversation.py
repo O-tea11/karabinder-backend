@@ -100,19 +100,46 @@ class ConversationUpdate(BaseModel):
         return value
 
 
-class ConversationRead(ConversationBase):
-    """API が返す会話記録の形。
+class ConversationSummaryRead(BaseModel):
+    """一覧や名刺の詳細で返す、文字起こしを含まない形。
+
+    transcript を含めない理由:
+        transcript は上限のない text 列で、1 時間の会話なら数万文字になる。
+        一覧に含めると、応答の大きさに上限が無くなる。
+
+        実測では、5 万文字の文字起こしを持つ会話記録 20 件の一覧が
+        約 3.0 MB になった。一覧で読むのは要約（summary）なので、
+        全文はここに載せず、1 件取得（GET /conversations/{id}）で返す。
+        詳細は docs/10-phase4-conversations.md 3.1。
 
     card_id を含める理由:
-        PATCH / DELETE は /conversations/{id} で呼ぶため、
-        クライアントは「この記録がどの名刺のものか」を知る必要がある。
+        編集・削除は /conversations/{id} で呼ぶため、クライアントは
+        「この記録がどの名刺のものか」を知る必要がある。
 
-    from_attributes=True で SQLAlchemy のモデルからそのまま変換できる。
+    ConversationBase を継承していない理由:
+        あちらは入力（ConversationCreate）用で transcript を含む。
+        「出力から 1 項目だけ減らす」書き方はできないため、
+        出力側は軽い形を基本にして、全文つきの形がそれを継承する
+        （下の ConversationRead）。
     """
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="会話記録の ID（DB が自動で採番する）", examples=[1])
     card_id: int = Field(description="ひもづく名刺の ID", examples=[1])
+    met_at: datetime = Field(description="会った日時")
+    event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
+    audio_url: str | None = Field(default=None, description="録音の場所")
+    summary: str | None = Field(default=None, description="要約")
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+
+class ConversationRead(ConversationSummaryRead):
+    """1 件取得・追加・編集で返す、文字起こしつきの形。
+
+    transcript を含むのはこの形だけ。全文が必要な画面
+    （「全文を見る」）でだけ取得されるようにする。
+    """
+
+    transcript: str | None = Field(default=None, description="文字起こしの全文")

@@ -72,7 +72,8 @@
 | メソッド | パス | 役割 |
 |---|---|---|
 | POST | `/cards/{card_id}/conversations` | 追加 |
-| GET | `/cards/{card_id}/conversations` | 一覧（新しい順） |
+| GET | `/cards/{card_id}/conversations` | 一覧（新しい順・文字起こしなし） |
+| GET | `/conversations/{conversation_id}` | 1 件取得（文字起こしつき） |
 | PATCH | `/conversations/{conversation_id}` | 編集 |
 | DELETE | `/conversations/{conversation_id}` | 削除 |
 
@@ -82,6 +83,17 @@
 - **CONV-13** 会話記録がログイン中のユーザーのものでない場合、存在しない場合と同じ 404 を返す。本文は `{"detail": "会話記録が見つかりません (id=<id>)"}` とする。
 - **CONV-14** 入力（`ConversationCreate` / `ConversationUpdate`）に `card_id` を含めない。どの名刺に付けるかは URL で決める。
 - **CONV-15** 出力（`ConversationRead`）には `card_id` を含める。編集・削除が `/conversations/{id}` で行われるため、クライアントが親を知る必要がある。
+
+### 4.0 出力の 2 つの形
+
+| 形 | 文字起こし | 使う場所 |
+|---|---|---|
+| `ConversationSummaryRead` | 含まない | 一覧、名刺の詳細（`CardDetailRead`） |
+| `ConversationRead` | 含む | 1 件取得、追加、編集 |
+
+- **CONV-27** 一覧と名刺の詳細では `transcript` を返さない。`transcript` は上限のない列で、一覧に含めると応答の大きさに上限が無くなるため。
+- **CONV-28** 全文は 1 件取得（`GET /conversations/{conversation_id}`）で返す。
+- **CONV-29** `summary`（要約）は、どちらの形にも含める。一覧で読むのは要約であるため。
 
 ### 4.1 追加（`POST /cards/{card_id}/conversations`）
 
@@ -101,15 +113,26 @@
 - **CONV-19** 会話記録が 0 件のときは、200 と空の配列を返す。名刺そのものが無い場合は 404 とする。
 - **CONV-20** ページ分けは行わない。1 人の相手と会う回数は限られるため。
 
-> **未解決（#13 で決める）**: 一覧は `transcript`（上限なしの text）を含むため、文字起こしが埋まると応答が大きくなる。実測で、5 万文字の文字起こしを持つ会話記録 20 件の一覧は約 3.0 MB。文字起こしが入るのは #25 以降なので今は問題にならないが、#13 で名刺の詳細に会話記録を含めるときに、一覧用の出力から `transcript` を外す（全文は 1 件取得で返す）か、ページ分けを入れるかを決める。フロントが型を生成したあとに変えると破壊的変更になる。
+> **解決済み（#13）**: 一覧が `transcript` を含むと応答の大きさに上限が無くなる問題（実測で 5 万文字 × 20 件が約 3.0 MB）は、一覧用の出力を `ConversationSummaryRead`（文字起こしなし）にし、全文を 1 件取得で返す形にして解決した（CONV-27〜CONV-30）。1 件が小さくなったため、ページ分けは引き続き行わない。
 
-### 4.3 編集（`PATCH /conversations/{conversation_id}`）
+### 4.3 1 件取得（`GET /conversations/{conversation_id}`）
+
+- **CONV-30** 成功時は 200 を返し、本文に `transcript` を含む会話記録（`ConversationRead`）を入れる。
+
+| 応答 | 条件 |
+|---|---|
+| 200 | 見つかった |
+| 401 | 未ログイン |
+| 404 | 会話記録が無い、または他のユーザーの会話記録 |
+| 422 | `conversation_id` が整数でない |
+
+### 4.4 編集（`PATCH /conversations/{conversation_id}`）
 
 - **CONV-21** 入力（`ConversationUpdate`）は全項目を省略可とし、送られた項目だけを更新する（[cards.md](./cards.md) CARD-31・32 と同じ）。
 - **CONV-22** `met_at` に `null` を送った場合は 422 を返す（NOT NULL の列のため消せない）。
 - **CONV-23** 存在しない id への編集で、新しい会話記録を作らない（404 を返す）。
 
-### 4.4 削除（`DELETE /conversations/{conversation_id}`）
+### 4.5 削除（`DELETE /conversations/{conversation_id}`）
 
 - **CONV-24** 成功時は 204 を返し、本文を空にする。
 - **CONV-25** 会話記録だけを削除し、名刺は削除しない。
@@ -160,7 +183,10 @@ API のテストは `tests/test_conversations_api.py`。
 | T-26 | 4 本すべて未ログインでは 401 | CONV-11 |
 | T-27 | 他のユーザーの名刺への追加・一覧は 404 | CONV-12 |
 | T-28 | 他のユーザーの会話記録の編集・削除は 404 で、内容も変わらない | CONV-13 |
-| T-29 | `/openapi.json` に 4 本が載り、入力に `card_id` が無く出力にはある | CONV-14, CONV-15 |
+| T-29 | `/openapi.json` に 5 本が載り、入力に `card_id` が無く出力にはある | CONV-14, CONV-15 |
+| T-30 | 一覧の各要素に `transcript` が無く、`summary` はある | CONV-27, CONV-29 |
+| T-31 | 1 件取得は `transcript` を返す | CONV-28, CONV-30 |
+| T-32 | 存在しない / 他のユーザーの会話記録の 1 件取得は 404 | CONV-13, CONV-30 |
 
 ---
 
@@ -171,4 +197,5 @@ API のテストは `tests/test_conversations_api.py`。
 | 2026-12-08 | 初版（#11 のテーブル追加） |
 | 2026-12-08 | セルフレビューで追記: テストに渡る DB が空であることの確認（tests/test_db_isolation.py）|
 | 2026-12-08 | #12 の API（第 4 章 CONV-10〜CONV-26、テスト T-13〜T-29）を追加 |
+| 2026-12-09 | #13 で出力を 2 つの形に分け（CONV-27〜CONV-29）、1 件取得（CONV-30）を追加。CONV-20 の未解決事項を解決済みにした |
 | 2026-12-08 | セルフレビューで追記: 一覧の応答の大きさ（CONV-20 の注記）を #13 で決める未解決事項として記録 |
