@@ -180,8 +180,16 @@ class CardDetailRead(CardRead):
         ここでは並べ替えを指定していない。
     """
 
+    # 既定値を付けていない理由:
+    #   default_factory=list を付けると、Pydantic はこの項目を
+    #   「省略できる」と判断し、OpenAPI の required から外れる。
+    #   すると生成される型が conversations?: ... になり、
+    #   フロントは card.conversations?.map(...) と書く必要が出てくる。
+    #   「0 件でも空の配列を返す」(CARD-57)は、その分岐を書かせないための
+    #   決まりなので、required のままにする。
+    #   この形を組み立てるのは route だけで、selectinload で読み込み済みの
+    #   Card から変換するため、値が欠けることはない。
     conversations: list[ConversationSummaryRead] = Field(
-        default_factory=list,
         description="この名刺の会話記録（会った日時の降順）。文字起こしは含まない",
     )
 

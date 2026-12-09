@@ -208,7 +208,7 @@
 - **CARD-54** 一覧（`GET /cards`）には `conversations` を含めない。出力の形は `CardRead` のままとする。
 - **CARD-55** `conversations` の並び順は `met_at` の降順（同じ値のときは `id` の降順）とする。
 - **CARD-56** `conversations` の各要素は文字起こし（`transcript`）を含まない（[conversations.md](./conversations.md) CONV-27）。
-- **CARD-57** 会話記録が 0 件のときは、項目を省略せず空の配列を返す。
+- **CARD-57** 会話記録が 0 件のときは、項目を省略せず空の配列を返す。スキーマでは必須の項目とし、OpenAPI の `required` に含める（省略できる形にすると、生成される型でフロントに分岐が生じるため）。
 - **CARD-58** 会話記録は `selectinload` で先に読み込む。名刺を取得したあとに会話記録へ触れて読み込む形（遅延読み込み）にしない。
 
 ---

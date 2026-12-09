@@ -492,6 +492,22 @@ class ConversationRead(ConversationSummaryRead):
 
 会話記録が 0 件のときは、**項目を省略せず空の配列**を返します（`CARD-57`）。項目が無いときと空のときで形が変わると、フロントが「`conversations` が無い場合」の分岐を書かなければなりません。
 
+セルフレビューで、この決まりが**型の上では守られていない**ことに気づきました。最初は `default_factory=list` を付けていたのですが、既定値のある項目を Pydantic は「省略できる」と判断し、**OpenAPI の `required` から外れます**。
+
+```
+required: ['name', 'id', 'created_at', 'updated_at', 'image_url']   ← conversations が無い
+```
+
+サーバーは必ず配列を返すのに、生成される型は `conversations?: ConversationSummaryRead[]` になり、フロントは `card.conversations?.map(...)` と書く必要が出てきます。**分岐を書かせないための決まりが、分岐を生む**ことになっていました。
+
+既定値を外して `required` に入るようにしました。この形を組み立てるのは route だけで、`selectinload` で読み込み済みの `Card` から変換するため、値が欠けることはありません。
+
+```
+required: ['name', 'id', 'created_at', 'updated_at', 'conversations', 'image_url']
+```
+
+**引き出せること**は、「サーバーの挙動が正しくても、型に出ていなければ利用者には守られていないのと同じ」ということです。
+
 ### 3.3 `selectinload` ─ N+1 問題
 
 何も指定しないと、`card.conversations` に触れた瞬間に SQLAlchemy が別の `SELECT` を発行します（**遅延読み込み**）。
@@ -588,7 +604,7 @@ GET /conversations/999999 → 404 ／ 未ログイン → 401
 
 - **「減らした形」が必要なら、少ない方を親にする。** 継承は項目を足す方向にしか働かない。
 - **一覧と詳細で返す形を分ける。** 一覧で知りたいのは「誰がいるか」だけ。
-- **0 件は項目を省略せず空の配列。** 形が変わるとフロントに分岐が増える。
+- **0 件は項目を省略せず空の配列。** 形が変わるとフロントに分岐が増える。既定値を付けると OpenAPI の `required` から外れ、型の上では「省略できる」ことになってしまう。
 - **1 対多は `selectinload`、1 対 1 や多対 1 は `joinedload`。** `JOIN` は親の列を子の件数ぶん繰り返す。
 - **必要なときだけ読み込む。** 編集・削除は会話記録を使わないので、取得を分ける。
 - **完了条件を満たすテストと、意図を守るテストは別。** 件数を比べるだけでは `selectinload` の有無が分からなかった。
