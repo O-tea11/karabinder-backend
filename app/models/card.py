@@ -10,6 +10,7 @@ from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
+    from app.models.note import Note
 
 
 class Card(Base):
@@ -115,7 +116,7 @@ class Card(Base):
     #   値は crud 側で with_expression(Card.last_met_at, ...) を付けたときに入る。
     #   付けずに取得した場合は None になる。そのため、この項目を API に返す
     #   取得関数（app/crud/card.py の list_cards・get_card・
-    #   get_card_with_conversations）には必ず with_expression を付ける。
+    #   get_card_detail）には必ず with_expression を付ける。
     #
     # 列にしない理由:
     #   会話記録を足すたびに名刺側を書き換えることになり、
@@ -150,6 +151,18 @@ class Card(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="desc(Conversation.met_at), desc(Conversation.id)",
+    )
+
+    # この名刺に書いたメモ。
+    #
+    # 会話記録（conversations）と同じ作りにしてある。
+    # order_by を指定する理由は同じで、指定しないと並び順が DB の都合になる。
+    # メモには「会った日時」が無いので、登録の新しい順（created_at の降順）にする。
+    notes: Mapped[list["Note"]] = relationship(
+        back_populates="card",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="desc(Note.created_at), desc(Note.id)",
     )
 
     def __repr__(self) -> str:

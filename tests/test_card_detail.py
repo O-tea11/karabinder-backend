@@ -177,7 +177,7 @@ def test_card_detail_query_count_does_not_depend_on_conversation_count(
         （件数ぶん走るのは、複数の名刺について会話記録を読む場合）。
 
         selectinload が効いていること自体は、下の
-        test_get_card_with_conversations_loads_eagerly で確かめる。
+        test_get_card_detail_loads_conversations_eagerly で確かめる。
 
     数そのものではなく「変わらないこと」を見る理由:
         1 リクエストの中では認証（ユーザーの取得）などでも SELECT が走り、
@@ -232,7 +232,7 @@ def test_card_detail_loads_conversations_in_one_extra_query(
     assert len(conversation_selects) == 1, f"会話記録の SELECT が {len(conversation_selects)} 本"
 
 
-def test_get_card_with_conversations_loads_eagerly(
+def test_get_card_detail_loads_conversations_eagerly(
     auth_client: TestClient, card_id: int, db_session: Session
 ) -> None:
     """crud が会話記録を先に読み込んでいること（selectinload が効いていること）。
@@ -257,9 +257,7 @@ def test_get_card_with_conversations_loads_eagerly(
     _add(auth_client, card_id, event_name="◯◯展示会")
     db_session.expire_all()  # キャッシュを捨てて、DB から読み直させる
 
-    card = crud_card.get_card_with_conversations(
-        db_session, card_id, owner_id=_owner_id(db_session)
-    )
+    card = crud_card.get_card_detail(db_session, card_id, owner_id=_owner_id(db_session))
     assert card is not None
 
     with count_selects() as statements:
@@ -287,3 +285,46 @@ def test_card_detail_openapi_includes_conversations(auth_client: TestClient) -> 
     assert "conversations" in detail_props
     assert detail_props["conversations"]["items"]["$ref"].endswith("/ConversationSummaryRead")
     assert "conversations" not in schema["components"]["schemas"]["CardRead"]["properties"]
+
+
+def test_card_detail_loads_notes_in_one_extra_query(auth_client: TestClient, card_id: int) -> None:
+    """メモの読み込みも 1 回の SELECT で済むこと（Issue #15）。
+
+    selectinload を付けていないと、notes に触れた時点で
+    追加の SELECT が走る。名刺が 1 枚なら 1 回で済んでしまうため、
+    「メモの件数を変えても SELECT の数が変わらない」だけでは
+    付け忘れを検出できない（Issue #13 で学んだこと）。
+    そこで、notes から始まる SELECT が 1 本だけであることを見る。
+    """
+    for i in range(5):
+        response = auth_client.post(f"/cards/{card_id}/notes", json={"body": f"メモ {i}"})
+        assert response.status_code == 201
+
+    with count_selects() as statements:
+        body = auth_client.get(f"/cards/{card_id}").json()
+
+    assert len(body["notes"]) == 5
+    note_selects = [s for s in statements if s.lstrip().upper().startswith("SELECT NOTES.")]
+    assert len(note_selects) == 1, f"メモの SELECT が {len(note_selects)} 本"
+
+
+def test_get_card_detail_loads_notes_eagerly(
+    auth_client: TestClient, card_id: int, db_session: Session
+) -> None:
+    """crud がメモを先に読み込んでいること（selectinload が効いていること）。
+
+    会話記録と同じ形の確認。crud から返ってきた Card の notes に
+    触れたときに SQL が 1 本も発行されないことを見る。
+    """
+    response = auth_client.post(f"/cards/{card_id}/notes", json={"body": "◯◯さんの紹介"})
+    assert response.status_code == 201
+    db_session.expire_all()
+
+    card = crud_card.get_card_detail(db_session, card_id, owner_id=_owner_id(db_session))
+    assert card is not None
+
+    with count_selects() as statements:
+        loaded = list(card.notes)
+
+    assert [note.body for note in loaded] == ["◯◯さんの紹介"]
+    assert statements == [], f"メモに触れたときに SELECT が走った: {statements}"

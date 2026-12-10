@@ -8,9 +8,9 @@
 | #12 | 名刺に会話記録を追加・取得できるようにする | 完了 |
 | #13 | 名刺の詳細に会話記録を含めて返す | 完了 |
 | #14 | 名刺一覧に「最後に会った日」を含めて、その順に並べる | 完了 |
-| #15 | 名刺にメモを追加・編集・削除できるようにする | 未着手 |
+| #15 | 名刺にメモを追加・編集・削除できるようにする | 完了 |
 
-仕様は [specs/conversations.md](./specs/conversations.md) にあります。このドキュメントには「なぜそうしたか」を書きます。
+仕様は [specs/conversations.md](./specs/conversations.md) と [specs/notes.md](./specs/notes.md) にあります。このドキュメントには「なぜそうしたか」を書きます。
 
 ---
 
@@ -448,7 +448,7 @@ DELETE 2 回目                        → 404
 |---|---|
 | `app/schemas/conversation.py` | `ConversationSummaryRead`（文字起こしなし）を追加し、`ConversationRead` がそれを継承する形にした |
 | `app/schemas/card.py` | `CardDetailRead`（`CardRead` + `conversations`）を追加 |
-| `app/crud/card.py` | `get_card_with_conversations()` を追加（`selectinload`） |
+| `app/crud/card.py` | 詳細用の取得関数を追加（`selectinload`）。#15 でメモも読むようになり `get_card_detail()` に改名した |
 | `app/api/routes/cards.py` | `GET /cards/{id}` が `CardDetailRead` を返すようにした |
 | `app/api/routes/conversations.py` | 一覧を軽い形に変え、`GET /conversations/{id}` を追加 |
 | `tests/test_card_detail.py` | 新規。10 本 |
@@ -555,7 +555,7 @@ SELECT * FROM conversations WHERE card_id IN (:id) ORDER BY met_at DESC, id DESC
 crud から返ってきたオブジェクトに触れたときに、**SQL が 1 本も出ないこと**を確かめる形にしました。
 
 ```python
-card = crud_card.get_card_with_conversations(db_session, card_id, owner_id=...)
+card = crud_card.get_card_detail(db_session, card_id, owner_id=...)
 
 with count_selects() as statements:
     loaded = list(card.conversations)
@@ -712,7 +712,7 @@ select(Card).options(with_expression(Card.last_met_at, _last_met_at_expression()
 
 `with_expression` を付けずに取得すると、`last_met_at` は黙って `None` になります。つまり**付け忘れると「会ったことがない」と嘘をつきます**。
 
-そこで、名刺を返すすべての取得関数（`list_cards`・`get_card`・`get_card_with_conversations`）に付け、モデルのコメントにもそのことを書きました。取得の入口が crud の 3 関数に限られているので、この約束は守りやすい形になっています。
+そこで、名刺を返すすべての取得関数（`list_cards`・`get_card`・`get_card_detail`）に付け、モデルのコメントにもそのことを書きました。取得の入口が crud の 3 関数に限られているので、この約束は守りやすい形になっています。
 
 ### 4.3 `NULLS LAST` ─ PostgreSQL は降順で NULL を先に置く
 
@@ -813,6 +813,171 @@ GET /cards?q=会った          → [('昨日会った人', '2026-12-09T01:00:00
 - **SQL を文字列で見るテストは、実装の都合で壊れる。** 何を数えたかったのかをコメントに残しておく。
 - **素朴な実装に差し替えて、テストが落ちるかを先に確かめる。** #13 の反省をそのまま実行した。
 
-### 次（Issue #15）
+## Issue #15: 名刺にメモを追加・編集・削除できるようにする
 
-名刺にメモ（自由記述）を追加・編集・削除できるようにします。Phase 4 の最後の Issue です。会話記録とは別のテーブルになるか、会話記録の項目として持つかを、仕様書を書きながら決めます。
+録音とは別に、気づいたことを手で書いて残せるようにしました。Phase 4 の最後の Issue です。
+
+### 作ったファイル
+
+| ファイル | 役割 |
+|---|---|
+| `app/models/note.py` | `Note` モデル（新規） |
+| `alembic/versions/..._create_notes_table.py` | マイグレーション（自動生成） |
+| `app/schemas/note.py` | `NoteCreate` / `NoteUpdate` / `NoteRead`（新規） |
+| `app/crud/note.py` | DB 操作 4 つ（新規） |
+| `app/api/routes/notes.py` | 3 本のエンドポイント（新規） |
+| `app/schemas/card.py` | `CardDetailRead` に `notes` を追加 |
+| `app/crud/card.py` | 詳細の取得でメモも読み込み、`get_card_detail()` に改名 |
+| `tests/test_notes_api.py` | 新規。28 本 |
+| `tests/test_card_detail.py` | メモの読み込みのテストを追加（2 本） |
+| `docs/specs/notes.md` | 仕様書（新規） |
+
+**会話記録（#11・#12）の形をほぼそのまま写しました。** 判断がすでに済んでいる部分（パスの形、持ち主の確認、404 の方針、`StaleDataError` の扱い）は同じにし、違う部分だけを考えました。
+
+### 5.1 メモを名刺に付けた理由（Issue で保留だった判断）
+
+Issue には「メモを名刺に付けるか会話記録に付けるかは、実装時に決めて PR に書く」とありました。**名刺に付ける**ことにしました。
+
+理由は 2 つです。
+
+**1. 会った場面にひもづかないメモがある。** 「◯◯さんの紹介」「来月また連絡する」は、どの会話に書くか決められません。会話記録の項目にすると、メモを書くために「どの会話か」を選ばせることになります。
+
+**2. 更新する主体が違う。** メモは人が書きます。会話記録の `transcript` / `summary` は Phase 5 以降に機械（ワーカー）が埋めます。**同じ行に置くと、片方の処理がもう片方を壊す余地ができます**（要約の更新がメモを上書きする、など）。
+
+将来「この会話についてのメモ」が欲しくなったら、`notes` に `conversation_id`（NULL 可）を足せば、名刺に付いたメモと会話に付いたメモを両立できます。**今の形は、その拡張を閉ざしていません**。
+
+### 5.2 `body` の上限 ─ 「API は DB と揃える」の例外
+
+これまで「API の文字数の上限は DB の列と揃える」（`CARD-02`）を守ってきましたが、メモでは**揃えませんでした**。
+
+| | 値 |
+|---|---|
+| DB の列 | `text`（上限なし） |
+| API の上限 | 10,000 文字 |
+
+`CARD-02` の目的は、**API は通るのに INSERT で落ちて、原因の分からない 500 になるのを防ぐこと**です。API の方が**厳しい側**にあるぶんには、その問題は起きません。
+
+API 側に上限を設けた理由は 2 つです。
+
+1. **名刺の詳細にメモを含める**ので、1 件が大きいと応答が大きくなる（会話記録の `transcript` で起きた問題。3.1）
+2. 手で書くメモが 10,000 文字（およそ 5 ページ）を超えるのは、**貼り付けの事故**を疑う方が自然
+
+「規則をそのまま適用するのではなく、規則の目的に照らして判断する」例になりました。仕様書 `NOTE-02` にも両方の値を書いています。
+
+### 5.3 メモは本文をそのまま詳細に含める
+
+会話記録では `transcript` を一覧・詳細から外しました（3.1）。メモは**本文をそのまま含めます**。
+
+| | 書く主体 | 1 件の大きさ | 詳細に含めるか |
+|---|---|---|---|
+| `transcript` | 機械（文字起こし） | 数万文字 | 含めない |
+| メモの `body` | 人 | 数十〜数百文字 | 含める |
+
+人が手で書くものは短く、**名刺を開いたときにすぐ読みたいもの**です。「全文を見る」を押させる意味がありません。上限（10,000 文字）があるので、応答の大きさにも上限があります。
+
+**同じ「長いテキスト」でも、書く主体と読む場面で扱いが変わる**という整理です。
+
+### 5.4 並び順は `created_at` の降順
+
+会話記録は `met_at`（会った日時）の降順でしたが、メモには会った日時がありません。**登録の新しい順**にしました。
+
+```python
+order_by="desc(Note.created_at), desc(Note.id)"
+```
+
+ここでも `id` を 2 番目の基準に入れています（Issue #7 以来、毎回同じ理由です）。
+
+### 5.5 一覧のエンドポイントを作らなかった
+
+Issue の完了条件は「`POST /cards/{id}/notes`、`PATCH /notes/{id}`、`DELETE /notes/{id}`」の 3 本で、**メモだけを取る `GET` はありません**。メモは名刺の詳細に含めて返すので、それだけを取る画面が無いためです。
+
+仕様書 `NOTE-11` に「作らない」と明記しました。**「まだ無い」と「作らないと決めた」は別**で、書いておかないと次に読む人が「忘れている」と判断して足してしまいます。
+
+### 5.6 `get_card_with_conversations` を `get_card_detail` に改名した
+
+#13 で作った関数が、メモも読み込むようになりました。名前が実態と合わなくなったので改名しました。
+
+**名前に「何を読むか」を列挙すると、増えるたびに改名が必要になります**（次は `get_card_with_conversations_and_notes_and_tags`…）。「詳細に必要なものを読む」という役割の名前にしておけば、中身が増えても名前は変わりません。
+
+### 5.7 メモの `selectinload` も「壊して」確かめた
+
+#13 で学んだとおり、`selectinload` の付け忘れは「1 枚の名刺では検出できない」ので、**crud から返った `Card` の `notes` に触れて SQL が出ないこと**を見るテストを書きました。
+
+書いたあと、`selectinload(Card.notes)` を外して実行しました。
+
+```
+AssertionError: メモに触れたときに SELECT が走った:
+['SELECT notes.id, notes.card_id, notes.body, ... FROM notes WHERE %(param_1)s::INTEGER = notes.card_id ...']
+```
+
+落ちることを確認してから戻しました。もう 3 回目なので、**テストを書いたら壊してみる**のが習慣になってきました。
+
+### 5.8 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（44 ファイル） |
+| `uv run pytest` | 271 件成功（今回追加は 30 件） |
+| `uv run alembic check` | 新しい差分なし（モデルとマイグレーションが一致） |
+
+マイグレーション適用後の実物も確認しました。
+
+```
+Indexes:
+    "pk_notes" PRIMARY KEY, btree (id)
+    "ix_notes_card_id" btree (card_id)
+Foreign-key constraints:
+    "fk_notes_card_id_cards" FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
+```
+
+サーバーを起動し、ユーザー 2 人・名刺 1 枚・メモ 2 件で確認しました。
+
+```
+POST   メモ（前後に空白）     → 201  空白が除去されて保存される
+GET    /cards/{id}            → notes: ['◯◯さんの紹介', '来月の展示会で再会予定']（登録の新しい順）
+                                 項目: body, card_id, created_at, id, updated_at
+GET    /cards                 → notes を含む: False
+PATCH  本文の更新             → 200
+PATCH  body=null              → 422  メモの本文は空にできません
+POST   空白だけ               → 422  String should have at least 1 character
+POST   存在しない名刺         → 404  名刺が見つかりません (id=999999)
+他人が PATCH                  → 404  メモが見つかりません (id=61)
+未ログインで POST             → 401  Not authenticated
+DELETE メモ                   → 204（本文なし）／ 2 回目 → 404
+名刺は残っている              → 200
+```
+
+### 5.9 この Issue で学んだこと
+
+- **「どこに付けるか」は、ひもづく対象と更新する主体で決める。** 会った場面にひもづかないメモがあり、人と機械が書く項目を同じ行に置かない。
+- **拡張を閉ざさない形を選ぶ。** 後から `conversation_id`（NULL 可）を足せば、会話に付くメモも扱える。
+- **規則は目的に照らして適用する。** 「API の上限は DB と揃える」の目的は 500 を防ぐこと。厳しい側にずらすのは目的に反しない。
+- **同じ「長いテキスト」でも扱いが違う。** 機械が生成する文字起こしは外に出し、人が書く短いメモは含める。
+- **名前に「何を読むか」を列挙しない。** `get_card_with_conversations` は増えるたびに改名が必要になる。
+- **「作らないと決めた」ことを書き残す。** 書かないと、次の人が「忘れている」と判断して足す。
+- **テストを書いたら壊してみる。** 3 回目。習慣になってきた。
+
+---
+
+## Phase 4 の完了
+
+Issue #11〜#15 がすべて終わり、名刺に会話記録とメモをひもづけられるようになりました。
+
+| Issue | 内容 |
+|---|---|
+| #11 | `conversations` テーブル（1 対多、`ON DELETE CASCADE`） |
+| #12 | 会話記録の API 4 本 |
+| #13 | 名刺の詳細に会話記録を含める（`selectinload`） |
+| #14 | 「最後に会った日」と、その順の並べ替え（相関副問い合わせ） |
+| #15 | メモの API 3 本 |
+
+Phase 4 を通して繰り返し出てきたのは、次の 3 つでした。
+
+1. **同じ事実を 2 か所に書かない。** 持ち主は名刺だけが持ち、「最後に会った日」は計算する。
+2. **一覧と詳細で返すものを分ける。** 一覧で要るのは「誰がいるか」だけ。
+3. **問い合わせの回数を意識する。** `selectinload`、相関副問い合わせ、そして「テストが本当にそれを守っているか」。
+
+3 つめについては、**書いたテストが何も守っていなかったことに 2 回気づきました**（#13 の N+1、#14 の説明の不正確さ）。確かめる手段（`EXPLAIN`、`before_cursor_execute` での SQL の数え上げ、わざと壊す）を一通り手に入れたのが、この Phase のいちばんの収穫だと思います。
+
+次は Phase 5（アップロードと非同期処理）または Phase 6（AI 処理）です。ストレージ（#18）・ジョブキュー（#21）・名刺画像（#19）は別のメンバーが実装済みなので、録音のアップロード（#20）から先に進むことになります。

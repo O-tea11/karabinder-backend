@@ -265,8 +265,8 @@ def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
     return db.scalars(stmt).one_or_none()
 
 
-def get_card_with_conversations(db: Session, card_id: int, *, owner_id: int) -> Card | None:
-    """名刺を 1 件取得する。会話記録も一緒に読み込む。
+def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
+    """名刺を 1 件取得する。会話記録とメモも一緒に読み込む。
 
     selectinload を使う理由（N+1 問題）:
         何も指定しないと、card.conversations に触れた瞬間に
@@ -291,13 +291,14 @@ def get_card_with_conversations(db: Session, card_id: int, *, owner_id: int) -> 
         1 対 1 や多対 1（名刺 → 持ち主など）では joinedload が向く。
 
     get_card と分けている理由:
-        編集・削除は会話記録を使わないので、読み込む必要がない。
+        編集・削除は会話記録もメモも使わないので、読み込む必要がない。
         常に読み込む作りにすると、使わない問い合わせが毎回 1 回増える。
     """
     stmt = (
         select(Card)
         .options(
             selectinload(Card.conversations),
+            selectinload(Card.notes),
             with_expression(Card.last_met_at, _last_met_at_expression()),
         )
         .where(Card.id == card_id, Card.owner_id == owner_id)
