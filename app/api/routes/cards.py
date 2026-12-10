@@ -208,7 +208,7 @@ def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardDetailRead:
         全文は GET /conversations/{id} で取得する。
 
         メモ（notes）は本文をそのまま含める。人が手で書くもので 1 件が短く、
-        名刺を開いたときにすぐ読みたいもの（NOTE-10）。
+        名刺を開いたときにすぐ読みたいもの（NOTE-18）。
     """
     card = crud_card.get_card_detail(db, card_id, owner_id=user.id)
     if card is None:

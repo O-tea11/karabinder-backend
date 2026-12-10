@@ -211,7 +211,7 @@ class CardDetailRead(CardRead):
 
     # メモ（#15）。会話記録と同じ理由で既定値を付けない（0 件でも空の配列を返す）。
     # メモは人が手で書くもので 1 件が短いため、本文をそのまま含めている
-    # （機械が生成する transcript とは性質が違う。NOTE-10）
+    # （機械が生成する transcript とは性質が違う。NOTE-18）
     notes: list[NoteRead] = Field(
         description="この名刺のメモ（登録の新しい順）",
     )
