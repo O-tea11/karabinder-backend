@@ -221,7 +221,14 @@ def test_card_detail_loads_conversations_in_one_extra_query(
     with count_selects() as statements:
         auth_client.get(f"/cards/{card_id}")
 
-    conversation_selects = [s for s in statements if "conversations" in s.lower()]
+    # 「conversations という語を含む SELECT」では数えられない。
+    # Issue #14 で last_met_at（会話記録の met_at の最大値）を足したため、
+    # 名刺を取る SELECT 自体が conversations への副問い合わせを含むようになった。
+    # 数えたいのは「会話記録の行を読み込む SELECT」なので、
+    # conversations から始まる SELECT に絞る。
+    conversation_selects = [
+        s for s in statements if s.lstrip().upper().startswith("SELECT CONVERSATIONS.")
+    ]
     assert len(conversation_selects) == 1, f"会話記録の SELECT が {len(conversation_selects)} 本"
 
 

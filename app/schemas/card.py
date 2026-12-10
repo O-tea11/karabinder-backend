@@ -130,6 +130,21 @@ class CardRead(CardBase):
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
 
+    # 最後に会った日（会話記録の met_at の最大値）。
+    #
+    # cards の列ではなく、conversations から計算する値。
+    # そのためモデル（Card）からは変換できず、route が組み立てて入れる。
+    #
+    # 既定値を付けていない理由:
+    #   null になりうる（会話記録が 1 件も無い名刺）が、項目そのものは
+    #   必ず返す。既定値を付けると OpenAPI の required から外れ、
+    #   生成される型が last_met_at?: string | null になってしまう
+    #   （CARD-57 と同じ理由。docs/10-phase4-conversations.md 3.2）。
+    last_met_at: datetime | None = Field(
+        description="最後に会った日時（会話記録の最大の met_at）。会話記録が無ければ null",
+        examples=["2026-12-08T01:30:00Z"],
+    )
+
     # DB の image_key（ストレージ上のキー）を読み込むためだけの項目。
     # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
     # キーを外に出さない理由: 利用者が知る必要がなく、ストレージの中の配置を見せないため
