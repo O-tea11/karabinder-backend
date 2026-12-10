@@ -17,11 +17,14 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 
-from sqlalchemy import or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session, selectinload, with_expression
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
+from app.models.conversation import Conversation
 from app.schemas.card import CardCreate, CardUpdate
 
 
@@ -80,6 +83,41 @@ def _escape_like(term: str) -> str:
     後の処理で二重化してしまい、パターンが壊れる。
     """
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _last_met_at_expression() -> ScalarSelect[datetime]:
+    """名刺ごとの「最後に会った日」を求める副問い合わせを組み立てる。
+
+    scalar_subquery について:
+        「1 行 1 列だけを返す問い合わせ」を、列と同じように使える形にする。
+        外側の Card.id を参照しているため、名刺ごとに評価される
+        （相関副問い合わせ）。SQL ではこうなる。
+
+            SELECT cards.*, (SELECT max(conversations.met_at)
+                             FROM conversations
+                             WHERE conversations.card_id = cards.id) AS last_met_at
+            FROM cards WHERE cards.owner_id = :owner_id
+
+        会話記録が 1 件も無い名刺では NULL になる（CARD-60）。
+
+        名刺が何件あっても、発行される SQL は 1 本のままになる。
+        ただし「費用が一定」ではない。並べ替えの基準に使っているため、
+        ページに載る分だけでなく、その人の名刺すべてについて評価される
+        （実行計画は docs/10-phase4-conversations.md 4.1）。
+
+    Python 側で計算しない理由:
+        card.conversations を読んで max を取る書き方は、名刺の件数ぶん
+        問い合わせが増える（N+1）。50 件の一覧で 51 回になる。集計は DB の仕事。
+
+    関数にしている理由:
+        値を入れる（with_expression）と並べ替えに使う（order_by）の
+        両方で同じ式が必要になる。
+    """
+    return (
+        select(func.max(Conversation.met_at))
+        .where(Conversation.card_id == Card.id)
+        .scalar_subquery()
+    )
 
 
 def list_cards(
@@ -153,7 +191,15 @@ def list_cards(
         list_cards(db, 50, 0) と書けなくなるので、
         呼び出し側で limit と offset の順番を取り違えられない。
     """
-    stmt = select(Card).where(Card.owner_id == owner_id)
+    # with_expression で、モデルの last_met_at（query_expression）に
+    # 副問い合わせの結果を入れる。これで Card.last_met_at がそのまま読めるので、
+    # CardRead への詰め替えで特別な処理が要らない。
+    last_met_at = _last_met_at_expression()
+    stmt = (
+        select(Card)
+        .options(with_expression(Card.last_met_at, last_met_at))
+        .where(Card.owner_id == owner_id)
+    )
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
@@ -168,7 +214,26 @@ def list_cards(
             )
         )
 
-    stmt = stmt.order_by(Card.created_at.desc(), Card.id.desc()).limit(limit).offset(offset)
+    # 並び順（CARD-17）:
+    #   1. last_met_at の降順 … 最近会った人を上に出す
+    #   2. nullslast()        … 会話記録が無い名刺を後ろにまとめる
+    #   3. created_at の降順  … 同じ日に会った名刺、および会話記録が無い
+    #                            名刺の中での順番
+    #   4. id の降順          … それでも同値になる場合の決着（#7 と同じ）
+    #
+    # nullslast() が必要な理由:
+    #   PostgreSQL は降順のとき NULL を先に置く（NULLS FIRST が既定）。
+    #   指定しないと、会話記録が 1 件も無い名刺が一覧の先頭に並んでしまう。
+    stmt = (
+        stmt.order_by(
+            last_met_at.desc().nullslast(),
+            Card.created_at.desc(),
+            Card.id.desc(),
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+
     return db.scalars(stmt).all()
 
 
@@ -192,7 +257,11 @@ def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         HTTP なら 404 だが、ワーカーから呼ぶ場合は「スキップして次へ」が
         正しいこともある。crud 層は HTTP を知らないままにしておく。
     """
-    stmt = select(Card).where(Card.id == card_id, Card.owner_id == owner_id)
+    stmt = (
+        select(Card)
+        .options(with_expression(Card.last_met_at, _last_met_at_expression()))
+        .where(Card.id == card_id, Card.owner_id == owner_id)
+    )
     return db.scalars(stmt).one_or_none()
 
 
@@ -227,7 +296,10 @@ def get_card_with_conversations(db: Session, card_id: int, *, owner_id: int) -> 
     """
     stmt = (
         select(Card)
-        .options(selectinload(Card.conversations))
+        .options(
+            selectinload(Card.conversations),
+            with_expression(Card.last_met_at, _last_met_at_expression()),
+        )
         .where(Card.id == card_id, Card.owner_id == owner_id)
     )
     return db.scalars(stmt).first()

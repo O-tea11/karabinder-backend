@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, String, func
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from app.db.base import Base
 
@@ -105,6 +105,27 @@ class Card(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    # 最後に会った日（会話記録の met_at の最大値）。
+    #
+    # query_expression について:
+    #   「列ではなく、問い合わせのときに計算して入れる項目」を宣言する仕組み。
+    #   テーブルに列は作られないので、マイグレーションは要らない。
+    #
+    #   値は crud 側で with_expression(Card.last_met_at, ...) を付けたときに入る。
+    #   付けずに取得した場合は None になる。そのため、この項目を API に返す
+    #   取得関数（app/crud/card.py の list_cards・get_card・
+    #   get_card_with_conversations）には必ず with_expression を付ける。
+    #
+    # 列にしない理由:
+    #   会話記録を足すたびに名刺側を書き換えることになり、
+    #   同じ事実が 2 か所に存在して食い違う余地ができる。
+    #   集計は読むときに DB に計算させる。
+    #
+    # Python 側で計算しない理由:
+    #   card.conversations を読んで max を取ると、名刺の件数ぶん
+    #   問い合わせが増える（N+1）。50 件の一覧で 51 回になる。
+    last_met_at: Mapped[datetime | None] = query_expression()
 
     # この名刺にひもづく会話記録。
     #
