@@ -99,7 +99,11 @@ def _last_met_at_expression() -> ScalarSelect[datetime]:
             FROM cards WHERE cards.owner_id = :owner_id
 
         会話記録が 1 件も無い名刺では NULL になる（CARD-60）。
+
         名刺が何件あっても、発行される SQL は 1 本のままになる。
+        ただし「費用が一定」ではない。並べ替えの基準に使っているため、
+        ページに載る分だけでなく、その人の名刺すべてについて評価される
+        （実行計画は docs/10-phase4-conversations.md 4.1）。
 
     Python 側で計算しない理由:
         card.conversations を読んで max を取る書き方は、名刺の件数ぶん
