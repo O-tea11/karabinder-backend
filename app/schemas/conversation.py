@@ -2,9 +2,15 @@
 
 名刺（app/schemas/card.py）と同じ考え方で、用途ごとにクラスを分ける。
 
-    ConversationCreate  追加時の入力。card_id は URL から決まるので受け取らない
-    ConversationUpdate  編集時の入力。全項目を省略可にする
-    ConversationRead    出力。DB が生成した id・card_id・日時を含む
+    ConversationCreate       追加時の入力。card_id は URL から決まるので受け取らない
+    ConversationUpdate       編集時の入力。全項目を省略可にする
+    ConversationSummaryRead  一覧・名刺の詳細の出力。文字起こしを含まない
+    ConversationRead         1 件取得・追加・編集の出力。文字起こしを含む
+
+録音（audio_key）を入力に含めない理由:
+    書き込めるのはアップロードの API（POST /conversations/{id}/audio）だけ。
+    入力で指定できると、保存していない音声のキーを書けてしまい、
+    「録音があることになっているのに取れない」状態を作れる（AUD-04）。
 
 card_id を入力に含めない理由:
     追加は POST /cards/{card_id}/conversations で、どの名刺に付けるかは
@@ -15,7 +21,14 @@ card_id を入力に含めない理由:
 
 from datetime import datetime
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+)
 
 
 class ConversationBase(BaseModel):
@@ -42,11 +55,6 @@ class ConversationBase(BaseModel):
         max_length=255,
         description="イベント名（名刺交換の場を思い出す手がかり）",
         examples=["◯◯展示会"],
-    )
-    audio_url: str | None = Field(
-        default=None,
-        max_length=1024,
-        description="録音の場所（オブジェクトストレージ上のキー）",
     )
     transcript: str | None = Field(
         default=None,
@@ -87,7 +95,6 @@ class ConversationUpdate(BaseModel):
         examples=["2026-12-08T10:30:00+09:00"],
     )
     event_name: str | None = Field(default=None, max_length=255, examples=["◯◯展示会"])
-    audio_url: str | None = Field(default=None, max_length=1024)
     transcript: str | None = Field(default=None)
     summary: str | None = Field(default=None)
 
@@ -129,10 +136,39 @@ class ConversationSummaryRead(BaseModel):
     card_id: int = Field(description="ひもづく名刺の ID", examples=[1])
     met_at: datetime = Field(description="会った日時")
     event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
-    audio_url: str | None = Field(default=None, description="録音の場所")
     summary: str | None = Field(default=None, description="要約")
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+    # DB の audio_key（ストレージ上のキー）を読み込むためだけの項目。
+    # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
+    # キーを外に出さない理由: 利用者が知る必要がなく、
+    # ストレージの中の配置を見せないため（名刺画像と同じ。IMG-05）
+    audio_key: str | None = Field(default=None, exclude=True)
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description=(
+            "録音を取得する API の相対パス（GET /conversations/{id}/audio）。"
+            "録音が無ければ null。取得にはログインが必要（Authorization ヘッダーを付ける）"
+        ),
+        examples=["/conversations/1/audio"],
+    )
+    @property
+    def audio_url(self) -> str | None:
+        """録音を取得する URL を組み立てる（AUD-05）。
+
+        computed_field について:
+            「他の項目から計算して求める項目」を出力に加える Pydantic の仕組み。
+            入力としては受け取らず、出力と OpenAPI にだけ現れる。
+
+        相対パスにしている理由:
+            API のホスト名（ローカル・本番）はフロントが知っているので、
+            フロントが API のベース URL とつなげて使う。
+            サーバーが自分のホスト名を知らなくて済む（名刺画像と同じ）。
+        """
+        if self.audio_key is None:
+            return None
+        return f"/conversations/{self.id}/audio"
 
 
 class ConversationRead(ConversationSummaryRead):

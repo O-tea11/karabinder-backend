@@ -17,6 +17,7 @@
 | 10 | [Phase 4: 会話記録](./10-phase4-conversations.md) | 1 対多の表し方、外部キーと relationship、ON DELETE CASCADE と passive_deletes、NOT NULL の決め方、varchar と text |
 | 11 | [名刺画像のアップロードと取得](./11-card-image.md) | multipart/form-data、画像の種類を先頭のバイト列で判定する理由、413 と 415、API が中継する方式と署名付き URL、キーの決め方、削除の順番 |
 | 12 | [名刺の確認を依存関係にまとめる](./12-owned-card-dependency.md) | Depends による重複の解消、依存関係とパスパラメータ、OpenAPI への影響、検証の順番が変わった話 |
+| 13 | [Phase 5: 会話の録音](./13-conversation-audio.md) | 先例をそのまま写す価値、列の改名とマイグレーション、m4a の判定とその限界、テストを「手元で動く分」に分ける |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 

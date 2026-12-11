@@ -18,6 +18,7 @@
 | [名刺画像のアップロードと取得](./card-image.md) | #19 | レビュー待ち |
 | [会話記録（conversations）](./conversations.md) | #11、#12 | レビュー待ち |
 | [メモ（notes）](./notes.md) | #15 | レビュー待ち |
+| [会話の録音のアップロードと取得](./conversation-audio.md) | #20 | レビュー待ち |
 
 ## 書き方
 

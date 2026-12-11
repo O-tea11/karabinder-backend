@@ -64,9 +64,20 @@ class Conversation(Base):
     event_name: Mapped[str | None] = mapped_column(String(255))
 
     # 録音の場所（オブジェクトストレージ上のキー）。任意。
+    #
     # 音声そのものは DB に入れない（docs/07-storage.md）。
-    # 文字起こしが終わるまでは埋まらないので任意にしている
-    audio_url: Mapped[str | None] = mapped_column(String(1024))
+    # 録音をアップロードするまでは埋まらないので任意にしている。
+    #
+    # 名前が audio_key で、API が返すのが audio_url である理由:
+    #   ここに入るのはストレージ上のキー（例: conversations/42/audio）で、
+    #   URL ではない。キーをそのまま外に出すと、ストレージの中の配置を
+    #   見せることになるうえ、利用者には使えない値になる。
+    #   API は GET /conversations/{id}/audio への相対パスを返す
+    #   （名刺画像の image_key / image_url と同じ。docs/specs/card-image.md IMG-05）。
+    #
+    # 書き込めるのはアップロードの API だけで、編集（PATCH）では変えられない
+    # （AUD-04）。
+    audio_key: Mapped[str | None] = mapped_column(String(1024))
 
     # 文字起こしの全文。任意（Phase 4 の時点では手入力・Phase 5 以降で自動生成）。
     # 要約だけでなく全文も残すのは、要約が取りこぼした細部を

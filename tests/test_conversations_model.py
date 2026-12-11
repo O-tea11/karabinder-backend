@@ -52,7 +52,7 @@ def test_create_conversation_with_all_columns(db_session: Session, card: Card) -
         card_id=card.id,
         met_at=met_at,
         event_name="◯◯展示会",
-        audio_url="conversations/1/audio.m4a",
+        audio_key="conversations/1/audio",
         transcript="本日はありがとうございました。……",
         summary="新しい在庫管理の仕組みを探している",
     )
@@ -67,7 +67,7 @@ def test_create_conversation_with_all_columns(db_session: Session, card: Card) -
     assert saved.card_id == card.id
     assert saved.met_at == met_at
     assert saved.event_name == "◯◯展示会"
-    assert saved.audio_url == "conversations/1/audio.m4a"
+    assert saved.audio_key == "conversations/1/audio"
     assert saved.transcript == "本日はありがとうございました。……"
     assert saved.summary == "新しい在庫管理の仕組みを探している"
     # created_at と updated_at は DB が入れる
@@ -90,7 +90,7 @@ def test_create_conversation_with_only_required_columns(db_session: Session, car
 
     assert saved is not None
     assert saved.event_name is None
-    assert saved.audio_url is None
+    assert saved.audio_key is None
     assert saved.transcript is None
     assert saved.summary is None
 
