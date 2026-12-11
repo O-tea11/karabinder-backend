@@ -27,8 +27,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser
-from app.crud import card as crud_card
+from app.api.deps import CurrentUser, OwnedCard
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
 from app.schemas.conversation import (
@@ -59,20 +58,6 @@ _CONVERSATION_NOT_FOUND: dict[int | str, dict[str, Any]] = {
 }
 
 
-def _card_not_found(card_id: int) -> HTTPException:
-    """「名刺が見つからない」の 404。
-
-    他人の名刺でも同じ文面にする（存在自体を知らせない。CARD-47）。
-    文面を app/api/routes/cards.py と揃えているのは、
-    クライアントが「どのエンドポイントから来た 404 か」で
-    表示を分けなくて済むようにするため。
-    """
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"名刺が見つかりません (id={card_id})",
-    )
-
-
 def _conversation_not_found(conversation_id: int) -> HTTPException:
     """「会話記録が見つからない」の 404。他人のものでも同じ文面にする。"""
     return HTTPException(
@@ -87,34 +72,28 @@ def _conversation_not_found(conversation_id: int) -> HTTPException:
     responses=_CARD_NOT_FOUND,
 )
 def create_conversation(
-    card_id: int,
+    card: OwnedCard,
     payload: ConversationCreate,
-    user: CurrentUser,
     db: DbSession,
 ) -> ConversationRead:
     """名刺に会話記録を追加する。
 
-    先に名刺を取得している理由:
-        存在と持ち主の確認を同時に済ませられる。
-        確認せずに INSERT すると、他人の名刺に書き込めてしまう
-        （外部キーは「その名刺があるか」しか見ない）。
+    card: OwnedCard について:
+        ログインの確認・名刺の取得・持ち主の確認・404 を、
+        依存関係（app/api/deps.py の get_owned_card）が行う。
+        確認せずに INSERT すると他人の名刺に書き込めてしまうが
+        （外部キーは「その名刺があるか」しか見ない）、
+        引数に書いた時点で確認が済んでいるので、書き忘れが起きない。
 
-    存在しない名刺・他人の名刺のどちらも 404 にする:
-        403 にすると「その id の名刺は存在する」ことが分かってしまう
-        （CARD-47 と同じ考え方）。
+        存在しない名刺・他人の名刺のどちらも 404 になる
+        （403 にすると「その id の名刺は存在する」ことが分かってしまう。CARD-47）。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
-    conversation = crud_conversation.create_conversation(db, payload, card_id=card_id)
+    conversation = crud_conversation.create_conversation(db, payload, card_id=card.id)
     return ConversationRead.model_validate(conversation)
 
 
 @router.get("/cards/{card_id}/conversations", responses=_CARD_NOT_FOUND)
-def list_conversations(
-    card_id: int, user: CurrentUser, db: DbSession
-) -> list[ConversationSummaryRead]:
+def list_conversations(card: OwnedCard, db: DbSession) -> list[ConversationSummaryRead]:
     """名刺の会話記録を新しい順に取得する。文字起こしは含まない。
 
     0 件でも 404 にしない理由:
@@ -128,11 +107,7 @@ def list_conversations(
         一覧で読むのは要約なので、全文は 1 件取得で返す
         （docs/10-phase4-conversations.md 3.1）。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
-    conversations = crud_conversation.list_conversations(db, card_id=card_id)
+    conversations = crud_conversation.list_conversations(db, card_id=card.id)
     return [ConversationSummaryRead.model_validate(c) for c in conversations]
 
 
