@@ -16,7 +16,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser, StorageSettings
+from app.api.deps import CurrentUser, OwnedCard, StorageSettings, card_not_found
 from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
@@ -27,27 +27,6 @@ from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 # URL を変えるときに触るのがこの 1 行で済む。
 # tags は /docs 上でエンドポイントをグループ化する見出しになる。
 router = APIRouter(prefix="/cards", tags=["cards"])
-
-
-def _card_not_found(card_id: int) -> HTTPException:
-    """「名刺が見つからない」の 404 を組み立てる。
-
-    関数にまとめている理由:
-        取得・編集・削除の 3 か所で同じ 404 を返すため。
-        メッセージの文面がばらつくと、フロント側で
-        「どのエンドポイントから来た 404 か」で表示を分けたくなってしまう。
-
-    raise ではなく return にしている理由:
-        呼び出し側に `raise _card_not_found(id)` と書かせることで、
-        「ここで処理が終わる」ことがその行から読み取れる。
-        関数の中で raise すると、呼び出し側は関数名を見るまで
-        例外が飛ぶのか分からない。
-    """
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        # 他人の名刺でも同じ文面にする（存在自体を知らせない。CARD-47）
-        detail=f"名刺が見つかりません (id={card_id})",
-    )
 
 
 # ストレージに接続できない・設定が誤っているときの 503（docs/specs/card-image.md §4.1、§5）。
@@ -212,7 +191,7 @@ def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardDetailRead:
     """
     card = crud_card.get_card_detail(db, card_id, owner_id=user.id)
     if card is None:
-        raise _card_not_found(card_id)
+        raise card_not_found(card_id)
     return CardDetailRead.model_validate(card)
 
 
@@ -224,7 +203,7 @@ def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardDetailRead:
         },
     },
 )
-def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSession) -> CardRead:
+def update_card(card: OwnedCard, payload: CardUpdate, db: DbSession) -> CardRead:
     """名刺の一部を更新する。
 
     更新できる項目:
@@ -248,11 +227,8 @@ def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSess
         存在しない id への編集は「作成」ではなく「間違い」として扱う。
         PATCH で新規作成（upsert）もできる設計にすると、
         id の指定ミスで知らないうちに名刺が増えてしまう。
+        確認は依存関係（app/api/deps.py の get_owned_card）が行う。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
     try:
         updated = crud_card.update_card(db, card, payload)
     except StaleDataError:
@@ -261,7 +237,7 @@ def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSess
         # そのままだと 500（サーバーの不具合）になってしまうが、
         # 利用者にとっては「無い名刺を編集しようとした」なので 404 が正しい。
         db.rollback()
-        raise _card_not_found(card_id) from None
+        raise card_not_found(card.id) from None
 
     return CardRead.model_validate(updated)
 
@@ -278,9 +254,7 @@ def update_card(card_id: int, payload: CardUpdate, user: CurrentUser, db: DbSess
         },
     },
 )
-def delete_card(
-    card_id: int, user: CurrentUser, db: DbSession, storage_settings: StorageSettings
-) -> None:
+def delete_card(card: OwnedCard, db: DbSession, storage_settings: StorageSettings) -> None:
     """名刺を削除する。
 
     204 No Content を返す理由:
@@ -307,7 +281,7 @@ def delete_card(
         204 のままにしているのは、利用者の目的（この名刺を消す）が
         結果として達成されているため。誰が消したにせよ、
         もうその名刺は存在しない。
-        存在確認（下の get_card）で先に弾けるのが大半なので、
+        存在確認（依存関係の get_owned_card）で先に弾けるのが大半なので、
         ここに届くのは「確認した直後に消えた」ごく短い時間の競合だけ。
 
     関連データの扱い:
@@ -316,10 +290,6 @@ def delete_card(
         ON DELETE CASCADE を付けるか、先に会話記録を消すかを
         そのときの Issue で決める。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
     # 画像を先に消してから行を消す（docs/specs/card-image.md IMG-06）。
     # 逆の順番で、行を消した後に画像の削除に失敗すると、誰からも見えない
     # 名刺画像（個人情報）が消す手段もなく残る。画像を先に消せば、失敗しても
@@ -345,9 +315,8 @@ def delete_card(
     },
 )
 def upload_card_image(
-    card_id: int,
+    card: OwnedCard,
     file: UploadFile,
-    user: CurrentUser,
     db: DbSession,
     storage_settings: StorageSettings,
 ) -> CardRead:
@@ -371,10 +340,6 @@ def upload_card_image(
         その間イベントループが止まる。def にすると FastAPI がスレッドで実行する
         （docs/01-fastapi.md の async の使い分け）。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
     # 上限 + 1 バイトまでしか読まない（IMG-08）。読めた長さが上限を超えていれば、
     # 全体を読まなくても「大きすぎる」と分かる。巨大なファイルをメモリに載せない
     data = file.file.read(MAX_IMAGE_BYTES + 1)
@@ -421,9 +386,7 @@ def upload_card_image(
         status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "画像の保存先に接続できない"},
     },
 )
-def get_card_image(
-    card_id: int, user: CurrentUser, db: DbSession, storage_settings: StorageSettings
-) -> Response:
+def get_card_image(card: OwnedCard, db: DbSession, storage_settings: StorageSettings) -> Response:
     """名刺画像を返す。API がストレージから読んで中継する。
 
     中継する理由（署名付き URL にしない理由）は docs/11-card-image.md §3。
@@ -441,10 +404,6 @@ def get_card_image(
         X-Content-Type-Options: nosniff（IMG-12）
             ブラウザに中身から種類を推測させない。保存した Content-Type どおりに扱わせる
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
     no_image = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="名刺の画像がありません")
     if card.image_key is None:
         raise no_image

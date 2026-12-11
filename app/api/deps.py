@@ -5,6 +5,8 @@
 | oauth2_scheme | Authorization: Bearer ヘッダーからトークンを取り出す |
 | get_current_user | トークンを検証し、ログイン中のユーザーを返す |
 | CurrentUser | `user: CurrentUser` と引数に書くだけでログイン必須にする型の別名 |
+| get_owned_card | URL の card_id から「ログイン中のユーザーの名刺」を取得し、無ければ 404 |
+| OwnedCard | `card: OwnedCard` と引数に書くだけで上記を行う型の別名 |
 | get_job_queue / JobQueue | ジョブキュー（RQ の Queue）。テストで差し替えられるよう依存関係にする |
 | get_storage_settings / StorageSettings | ストレージの設定。テストで差し替えられるようにする |
 
@@ -21,8 +23,10 @@ from rq import Queue
 
 from app.core.config import Settings, get_settings
 from app.core.security import InvalidAccessTokenError, decode_access_token
+from app.crud import card as crud_card
 from app.crud import user as user_crud
 from app.db.session import DbSession
+from app.models.card import Card
 from app.models.user import User
 from app.workers.queue import get_queue
 
@@ -96,3 +100,64 @@ def get_storage_settings() -> Settings:
 
 
 StorageSettings = Annotated[Settings, Depends(get_storage_settings)]
+
+
+def card_not_found(card_id: int) -> HTTPException:
+    """「名刺が見つからない」の 404 を組み立てる。
+
+    1 か所にまとめている理由:
+        名刺・会話記録・メモのどのエンドポイントでも同じ 404 を返す。
+        文面がファイルごとにばらつくと、フロントが「どのエンドポイントから
+        来た 404 か」で表示を分けたくなってしまう。
+
+        他人の名刺でも、存在しない名刺と同じ文面にする
+        （存在自体を知らせない。docs/specs/cards.md CARD-47）。
+
+    raise ではなく return にしている理由:
+        呼び出し側に `raise card_not_found(id)` と書かせることで、
+        「ここで処理が終わる」ことがその行から読み取れる。
+    """
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"名刺が見つかりません (id={card_id})",
+    )
+
+
+def get_owned_card(card_id: int, user: CurrentUser, db: DbSession) -> Card:
+    """URL の card_id に対応する「ログイン中のユーザーの名刺」を返す。
+
+    何を解決しているか:
+        「名刺を取得して、無ければ 404」という処理が、名刺・会話記録・メモの
+        route に合わせて 7 か所あった。依存関係にすると、route は
+        `card: OwnedCard` と書くだけで済み、確認の書き忘れが起きない。
+
+    持ち主の確認を SQL の条件で行う理由:
+        crud_card.get_card は owner_id を必須のキーワード引数で受け取り、
+        条件に入れる（docs/specs/cards.md CARD-50）。
+        取得してから持ち主を比べる形にすると、比較を書き忘れたときに
+        他人の名刺を返してしまう。
+
+    404 にする理由:
+        他人の名刺で 403 を返すと「その id の名刺は存在する」ことが
+        分かってしまう（CARD-47）。存在しない場合と同じ 404 にする。
+
+    card_id を引数に書くと何が起きるか:
+        FastAPI は依存関係の引数も「どこから来る値か」を解決する。
+        `card_id: int` はパスに `{card_id}` を持つエンドポイントの
+        パスパラメータとして扱われるので、route 側で受け取らなくてよい。
+
+    OpenAPI について:
+        依存関係が投げる 404 は、route の型注釈に現れないため自動では
+        仕様に載らない。各エンドポイントで responses={404: ...} を
+        書く必要がある（これまでと同じ。docs/05-phase3-cards-crud.md 6.4）。
+    """
+    card = crud_card.get_card(db, card_id, owner_id=user.id)
+    if card is None:
+        raise card_not_found(card_id)
+    return card
+
+
+# エンドポイントの引数で使う型の別名。
+#   def create_note(card: OwnedCard, ...) -> ...:
+# と書くだけで、ログインの確認・名刺の取得・持ち主の確認・404 が行われる。
+OwnedCard = Annotated[Card, Depends(get_owned_card)]

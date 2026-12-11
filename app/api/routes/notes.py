@@ -18,8 +18,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser
-from app.crud import card as crud_card
+from app.api.deps import CurrentUser, OwnedCard
 from app.crud import note as crud_note
 from app.db.session import DbSession
 from app.schemas.note import NoteCreate, NoteRead, NoteUpdate
@@ -38,14 +37,6 @@ _NOTE_NOT_FOUND: dict[int | str, dict[str, Any]] = {
 }
 
 
-def _card_not_found(card_id: int) -> HTTPException:
-    """「名刺が見つからない」の 404。文面は他のエンドポイントと揃える。"""
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"名刺が見つかりません (id={card_id})",
-    )
-
-
 def _note_not_found(note_id: int) -> HTTPException:
     """「メモが見つからない」の 404。他人のものでも同じ文面にする。"""
     return HTTPException(
@@ -59,25 +50,15 @@ def _note_not_found(note_id: int) -> HTTPException:
     status_code=status.HTTP_201_CREATED,
     responses=_CARD_NOT_FOUND,
 )
-def create_note(
-    card_id: int,
-    payload: NoteCreate,
-    user: CurrentUser,
-    db: DbSession,
-) -> NoteRead:
+def create_note(card: OwnedCard, payload: NoteCreate, db: DbSession) -> NoteRead:
     """名刺にメモを追加する。
 
-    先に名刺を取得している理由:
-        存在と持ち主の確認を同時に済ませられる。確認せずに INSERT すると、
-        他人の名刺に書き込めてしまう（外部キーは「その名刺があるか」しか見ない）。
-
-    存在しない名刺・他人の名刺のどちらも 404 にする（CARD-47 と同じ考え方）。
+    card: OwnedCard について:
+        ログインの確認・名刺の取得・持ち主の確認・404 を、依存関係
+        （app/api/deps.py の get_owned_card）が行う。
+        存在しない名刺・他人の名刺のどちらも 404 になる（CARD-47）。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
-    note = crud_note.create_note(db, payload, card_id=card_id)
+    note = crud_note.create_note(db, payload, card_id=card.id)
     return NoteRead.model_validate(note)
 
 
