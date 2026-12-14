@@ -75,7 +75,12 @@ def get_queue(settings: Settings | None = None) -> Queue:
 
 
 def enqueue(
-    func: Callable[..., Any], *args: Any, user_id: int, settings: Settings | None = None
+    func: Callable[..., Any],
+    *args: Any,
+    user_id: int,
+    timeout: int = JOB_TIMEOUT_SECONDS,
+    queue: Queue | None = None,
+    settings: Settings | None = None,
 ) -> Job:
     """ジョブをキューに積み、すぐに Job を返す（実行は worker が後で行う）。
 
@@ -85,11 +90,24 @@ def enqueue(
 
     func は「import できる名前」で Redis に保存され、worker がその名前で import して実行する。
     そのため、関数の中で定義したローカル関数やラムダは積めない。
+
+    timeout を上書きできるようにしている理由:
+        既定の 10 分で足りない処理がある。文字起こし（#25）は
+        音声の長さにほぼ比例し、上限の 50 分の録音では 10 分を超える
+        （docs/14-transcription.md §6）。
+        ジョブの種類ごとに適切な上限を渡せるようにしておく。
+
+    queue を渡せるようにしている理由（JOB-12）:
+        route からは依存関係（app/api/deps.py の JobQueue）で受け取った
+        キューを渡す。テストが dependency_overrides で差し替えられるのは
+        依存関係だけなので、ここで get_queue() を呼んでしまうと
+        テスト用の Redis（DB 15）に向けられない。
     """
-    return get_queue(settings).enqueue_call(
+    target = queue or get_queue(settings)
+    return target.enqueue_call(
         func,
         args=args,
-        timeout=JOB_TIMEOUT_SECONDS,
+        timeout=timeout,
         result_ttl=JOB_RESULT_TTL_SECONDS,
         failure_ttl=JOB_FAILURE_TTL_SECONDS,
         meta={OWNER_META_KEY: user_id},

@@ -23,6 +23,7 @@ dependencies = [
     "boto3>=1.44.20",
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
+    "faster-whisper>=1.2.1",
     "psycopg[binary]>=3.3.9",
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
@@ -97,6 +98,16 @@ python_version = "3.13"
 strict = true
 # エラーの行にどのルールで引っかかったかを表示する（修正時に調べやすい）
 show_error_codes = true
+
+# faster-whisper は型情報（py.typed）を同梱していないため、strict では
+# 「型が分からない module を import している」として止まる。
+# ライブラリ側が型を出していないだけで、こちらでできることが無いので、
+# このライブラリに限って警告を外す。
+# 範囲を module ごとに限るのが要点で、全体で ignore_missing_imports を
+# 有効にすると、本来 import ミスで気づけるものまで通ってしまう。
+[[tool.mypy.overrides]]
+module = ["faster_whisper.*"]
+ignore_missing_imports = true
 
 # ------------------------------------------------------------------------------
 # pytest（テスト）

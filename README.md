@@ -173,6 +173,21 @@ uv run python -m app.workers.tasks.ping 1 hello
 
 仕組みは [docs/08-job-queue.md](docs/08-job-queue.md) を参照してください。
 
+#### 文字起こしのモデルについて
+
+録音をアップロードすると、worker が faster-whisper で文字起こしをします（音声は外部に送りません）。
+**初回のジョブで、モデル（`large-v3-turbo` で 1.5 GB ほど）が `models/whisper/` にダウンロードされます。**
+ダウンロードの間ジョブは進まないので、最初の 1 回だけ時間がかかります（`models/` は `.gitignore` で除外済み）。
+
+処理にかかる時間は、worker を動かす機械によって大きく変わります。手元の目安を測るには次を実行します。
+
+```bash
+uv run python scripts/measure_transcription.py <音声ファイル>
+```
+
+モデルを替える・GPU を使う場合は、`.env` の `TRANSCRIPTION_*`（`.env.example` を参照）で設定します。
+仕組みと選定の理由は [docs/14-transcription.md](docs/14-transcription.md) にあります。
+
 ### フロントエンド側の型生成
 
 フロント担当は、起動中のバックエンドから TypeScript の型を生成できます。

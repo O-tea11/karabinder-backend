@@ -22,12 +22,16 @@
     「ログイン中のユーザーのものか」を確かめる（docs/specs/conversations.md 第 5 章）。
 """
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.deps import (
+    CurrentUser,
+    JobQueue,
     OwnedCard,
     OwnedConversation,
     StorageSettings,
@@ -47,6 +51,13 @@ from app.schemas.conversation import (
     ConversationSummaryRead,
     ConversationUpdate,
 )
+from app.workers.queue import enqueue
+from app.workers.tasks.transcribe import (
+    TRANSCRIBE_TIMEOUT_SECONDS,
+    transcribe_conversation,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["conversations"])
 
@@ -191,14 +202,18 @@ def delete_conversation(conversation: OwnedConversation, db: DbSession) -> None:
         **_CONVERSATION_NOT_FOUND,
         status.HTTP_413_CONTENT_TOO_LARGE: {"description": "録音が上限（50 MB）を超える"},
         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "m4a・mp3・WAV 以外"},
-        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "録音の保存先に接続できない"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "録音の保存先、または文字起こしの受け付け（ジョブキュー）に接続できない",
+        },
     },
 )
 def upload_conversation_audio(
     conversation: OwnedConversation,
     file: UploadFile,
+    user: CurrentUser,
     db: DbSession,
     storage_settings: StorageSettings,
+    queue: JobQueue,
 ) -> ConversationRead:
     """会話の録音をアップロードする。録り直しでは古い録音を置き換える。
 
@@ -215,12 +230,23 @@ def upload_conversation_audio(
         ファイルの読み出しも boto3 も同期の処理なので、async def にすると
         その間イベントループが止まる。def にすると FastAPI がスレッドで実行する。
 
+    queue: JobQueue で受け取る理由（JOB-12）:
+        キューを依存関係で受け取ると、テストが dependency_overrides で
+        テスト用の Redis（DB 15）に差し替えられる。
+        route の中で get_queue() を呼ぶと、テストが開発用の DB 0 に
+        ジョブを積んでしまう。
+
+    user: CurrentUser を受け取っている理由:
+        文字起こしのジョブに「誰が積んだか」を記録するため（JOB-03）。
+        持ち主の確認は OwnedConversation が済ませているが、
+        その中で解決した CurrentUser は FastAPI が使い回すので、
+        ここで受け取っても問い合わせは増えない。
+
     個人情報の扱い:
         録音には第三者（会話の相手）の声が入る。保存先は
         自分たちで用意したストレージ（ローカルは RustFS）だけで、
-        この段階では外部の API に送らない。文字起こし（#25）で
-        外部に送る実装を入れるときは、何をどこへ送るかを
-        その PR で明記する。
+        文字起こしも worker の中で行う（faster-whisper）。
+        外部の API には音声もテキストも送らない（TRN-01）。
     """
     # 上限 + 1 バイトまでしか読まない（AUD-08）。読めた長さが上限を超えていれば、
     # 全体を読まなくても「大きすぎる」と分かる
@@ -251,6 +277,34 @@ def upload_conversation_audio(
         raise _storage_unavailable() from None
 
     updated = crud_conversation.set_conversation_audio_key(db, conversation, key)
+
+    # 文字起こしのジョブを積む（TRN-02）。実行は worker が後で行う。
+    #
+    # ここで実行しない理由:
+    #   10 分の音声で数分かかるので、リクエストの中で動かすと
+    #   その間クライアントを待たせ、タイムアウトすれば結果も失われる。
+    #
+    # 積めなかったときに 503 にする理由:
+    #   Redis が落ちていると、録音は保存されたのに文字起こしが
+    #   永遠に行われない状態になる。それを 200 で返すと、
+    #   利用者は「文字起こしを待っている」と思い込んでしまう。
+    #   キーは会話記録ごとに決まっているので、同じ録音を送り直せば
+    #   上書きして積み直せる（やり直しが安全）。
+    try:
+        job = enqueue(
+            transcribe_conversation,
+            updated.id,
+            user_id=user.id,
+            timeout=TRANSCRIBE_TIMEOUT_SECONDS,
+            queue=queue,
+        )
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="文字起こしの受け付けに失敗しました（送り直してください）",
+        ) from None
+
+    logger.info("文字起こしのジョブを積みました: job=%s / conversation=%s", job.id, updated.id)
     return ConversationRead.model_validate(updated)
 
 
