@@ -20,6 +20,7 @@ faster-whisper の本物のモデルを使わない理由:
     本物のモデルで動くことは、手元で 1 回確かめて PR に結果を書く。
 """
 
+import wave
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -321,3 +322,43 @@ def test_upload_returns_503_when_the_queue_is_unreachable(
 
     assert response.status_code == 503
     assert response.json() == {"detail": "文字起こしの受け付けに失敗しました（送り直してください）"}
+
+
+# ================================================================ 依存の組み合わせ
+
+
+def test_faster_whisper_can_decode_audio(tmp_path: Path) -> None:
+    """faster-whisper が音声ファイルを読めること（TRN-16）。
+
+    モデルは使わず、音声の読み込み（PyAV）だけを確かめる。
+    ダミーの wav を 1 秒ぶん作って渡すので、モデルのダウンロードは要らない。
+
+    なぜこのテストがあるか（実際に壊れた）:
+        faster-whisper 1.2.1 は av.open(..., metadata_errors="ignore") を呼ぶが、
+        PyAV 17 でこの引数が無くなった。faster-whisper 側の指定は av>=11 だけで
+        上限が無いので、何もしないと最新（19 系）が入り、
+        文字起こしが TypeError で必ず失敗する。
+
+        他のテストは文字起こしの処理そのものを差し替えている（TRN-14）ため、
+        この壊れ方を見つけられない。手元で本物のモデルを動かして初めて分かった。
+        同じことが次に起きたとき（依存を更新したときなど）に
+        CI で気づけるよう、読み込みの 1 行だけを確かめるテストを置く。
+
+    音声を作って消す場所:
+        pytest の tmp_path（テストごとの一時ディレクトリ）。
+        録音をリポジトリに置かないという約束（AGENTS.md）のとおり、
+        テスト用の音声もその場で作る。
+    """
+    # import を関数の中に書く理由は app/workers/tasks/transcribe.py と同じ
+    from faster_whisper.audio import decode_audio
+
+    wav_path = tmp_path / "dummy.wav"
+    with wave.open(str(wav_path), "wb") as wav:
+        wav.setnchannels(1)  # モノラル
+        wav.setsampwidth(2)  # 16 bit
+        wav.setframerate(16000)  # Whisper が内部で使うサンプリングレート
+        wav.writeframes(b"\x00\x00" * 16000)  # 1 秒ぶんの無音
+
+    audio = decode_audio(str(wav_path), sampling_rate=16000)
+
+    assert len(audio) > 0, "音声を読めていない"

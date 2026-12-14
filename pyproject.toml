@@ -18,6 +18,16 @@ requires-python = ">=3.13,<3.14"
 # 実際に使う厳密なバージョンは uv.lock に固定する（下限だけだと再現性がないため）。
 dependencies = [
     "alembic>=1.20.1",
+    # 音声の読み込み（FFmpeg の Python 版）。faster-whisper が中で使う。
+    #
+    # 上限を付けている理由:
+    #   faster-whisper 1.2.1 は av.open(..., metadata_errors="ignore") を呼ぶが、
+    #   PyAV 17 でこの引数が無くなった。17 以降を入れると、音声を読む時点で
+    #   TypeError になり、文字起こしが必ず失敗する。
+    #   faster-whisper 側の指定は av>=11 だけで上限が無いため、
+    #   何も書かないと最新（19 系）が入ってしまう。
+    #   faster-whisper が追随したら、この上限は外す。
+    "av>=16,<17",
     # fastapi[standard] には uvicorn（ASGI サーバー）、fastapi-cli、httpx、
     # python-multipart（ファイルアップロード用）などがまとめて入る。
     "boto3>=1.44.20",
