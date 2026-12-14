@@ -12,7 +12,6 @@
 
 from typing import Annotated
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -29,15 +28,10 @@ from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 router = APIRouter(prefix="/cards", tags=["cards"])
 
 
-# ストレージに接続できない・設定が誤っているときの 503（docs/specs/card-image.md §4.1、§5）。
-# botocore の例外は 2 系統ある:
-#   BotoCoreError … 接続できない・時間切れなど、通信そのものの失敗
-#   ClientError   … ストレージが応答したがエラーだった（認証の誤り、バケットが無い など）
-# どちらも利用者にはどうしようもないので、「保存先に接続できない」にまとめる。
-# キーが無い場合だけは storage.ObjectNotFoundError として区別される（docs/07-storage.md §6）
-_STORAGE_ERRORS = (BotoCoreError, ClientError)
-
-
+# ストレージに接続できないときの 503（docs/specs/card-image.md §4.1、§5）。
+# 捕まえる例外の組は app/core/storage.py の CONNECTION_ERRORS に置いてある
+# （botocore を知るのはあのモジュールだけにする）。
+# 文面は資源ごとに変えるので、組み立てはここ。
 def _storage_unavailable() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -297,7 +291,7 @@ def delete_card(card: OwnedCard, db: DbSession, storage_settings: StorageSetting
     if card.image_key is not None:
         try:
             storage.delete_object(card.image_key, settings=storage_settings)
-        except _STORAGE_ERRORS:
+        except storage.CONNECTION_ERRORS:
             raise _storage_unavailable() from None
 
     crud_card.delete_card(db, card)
@@ -365,7 +359,7 @@ def upload_card_image(
     key = card_image_key(card.id)
     try:
         storage.put_object(key, data, content_type=content_type, settings=storage_settings)
-    except _STORAGE_ERRORS:
+    except storage.CONNECTION_ERRORS:
         raise _storage_unavailable() from None
 
     updated = crud_card.set_card_image_key(db, card, key)
@@ -412,7 +406,7 @@ def get_card_image(card: OwnedCard, db: DbSession, storage_settings: StorageSett
     except storage.ObjectNotFoundError:
         # DB にはキーがあるのにストレージに無い（IMG-13）。利用者から見れば画像が無いのと同じ
         raise no_image from None
-    except _STORAGE_ERRORS:
+    except storage.CONNECTION_ERRORS:
         raise _storage_unavailable() from None
 
     return Response(

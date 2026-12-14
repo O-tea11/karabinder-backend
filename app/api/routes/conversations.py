@@ -24,7 +24,6 @@
 
 from typing import Any
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -51,11 +50,10 @@ from app.schemas.conversation import (
 
 router = APIRouter(tags=["conversations"])
 
-# ストレージに接続できない・設定が誤っているときの 503。
-# 例外の 2 系統の違いは app/api/routes/cards.py と同じ（docs/07-storage.md §6）
-_STORAGE_ERRORS = (BotoCoreError, ClientError)
 
-
+# ストレージに接続できないときの 503。
+# 捕まえる例外の組は app/core/storage.py の CONNECTION_ERRORS を使う。
+# 文面は資源ごとに変えるので、組み立てはここ（名刺画像は「画像の保存先」）。
 def _storage_unavailable() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -249,7 +247,7 @@ def upload_conversation_audio(
     key = conversation_audio_key(conversation.id)
     try:
         storage.put_object(key, data, content_type=content_type, settings=storage_settings)
-    except _STORAGE_ERRORS:
+    except storage.CONNECTION_ERRORS:
         raise _storage_unavailable() from None
 
     updated = crud_conversation.set_conversation_audio_key(db, conversation, key)
@@ -297,7 +295,7 @@ def get_conversation_audio(
     except storage.ObjectNotFoundError:
         # DB にキーがあるのにストレージに無い場合。利用者から見れば「録音が無い」
         raise no_audio from None
-    except _STORAGE_ERRORS:
+    except storage.CONNECTION_ERRORS:
         raise _storage_unavailable() from None
 
     return Response(
