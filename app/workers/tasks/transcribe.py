@@ -113,10 +113,12 @@ def transcribe_conversation(conversation_id: int) -> str:
     # ファイルにする理由:
     #   faster-whisper はファイルのパスか、file-like なオブジェクトを受け取る。
     #   バイト列をそのまま渡せないため、一時ファイルを介す。
-    # 自分で消す理由:
+    # 消し方:
     #   録音は第三者の声を含むので、処理が終わったら残さない（TRN-08）。
-    #   delete=True の NamedTemporaryFile は Windows で「開いたまま他から読めない」
-    #   問題があるため、自分で作って finally で消す。
+    #   一時ディレクトリを作り、with を抜けるときに中身ごと消す。
+    #   NamedTemporaryFile(delete=True) を使わないのは、Windows では
+    #   「開いたままだと他のプロセスから読めない」ためで、
+    #   faster-whisper にパスを渡して読ませる今回の形と相性が悪い。
     # settings を明示して渡す理由:
     #   route は get_storage_settings（依存関係）で受け取った設定を渡すが、
     #   worker には依存関係が無い。ここで get_settings() を呼んで渡すことで、
@@ -136,6 +138,19 @@ def transcribe_conversation(conversation_id: int) -> str:
         if conversation is None:
             logger.warning("文字起こし中に会話記録が削除されました: id=%s", conversation_id)
             return "会話記録が削除されました"
+        # 空のときだけ保存する理由（TRN-17）:
+        #   文字起こしには数分かかる。その間に利用者が PATCH で transcript を
+        #   手で入力・修正していることがあり、無条件に代入するとそれを消してしまう。
+        #   録音を録り直したときは、アップロードの側で transcript を
+        #   空に戻している（TRN-18）ので、新しい文字起こしはここで保存される。
+        #   録り直しで 2 つのジョブが並んだ場合も、先に書いた方が残る
+        #   （どちらも「空のときだけ書く」ので、古い録音の結果が
+        #   新しい結果を潰すことはない）。
+        if conversation.transcript is not None:
+            logger.warning(
+                "文字起こし中に transcript が埋まっていたため保存しません: id=%s", conversation_id
+            )
+            return "すでに文字起こしがあるため保存しませんでした"
         conversation.transcript = text
         db.commit()
 

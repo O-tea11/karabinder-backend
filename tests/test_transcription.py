@@ -324,6 +324,66 @@ def test_upload_returns_503_when_the_queue_is_unreachable(
     assert response.json() == {"detail": "文字起こしの受け付けに失敗しました（送り直してください）"}
 
 
+# ================================================================ 手で直した内容を消さない
+
+
+def test_upload_clears_the_previous_transcript(
+    auth_client: TestClient, audio_storage: Settings
+) -> None:
+    """録音を録り直すと、前の文字起こしが消えること（TRN-18）。
+
+    前の文字起こしは前の録音の内容なので、残すと画面に古い内容が出たままになる。
+    ここで空に戻すことで、ジョブの「空のときだけ保存する」（TRN-17）が
+    録り直しでも働く。
+    """
+    conversation_id = _create_conversation(auth_client)
+    edited = auth_client.patch(
+        f"/conversations/{conversation_id}", json={"transcript": "前の録音の文字起こし"}
+    )
+    assert edited.status_code == 200, edited.text
+
+    response = _upload(auth_client, conversation_id)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["transcript"] is None
+
+
+def test_job_does_not_overwrite_an_edited_transcript(
+    auth_client: TestClient,
+    worker_storage: Settings,
+    db_session: Session,
+    worker_session: None,
+    fake_transcriber: list[Path],
+) -> None:
+    """文字起こしの最中に手で直された内容を、ジョブが上書きしないこと（TRN-17）。
+
+    なぜ要るか（セルフレビューで見つかった）:
+        transcript は PATCH /conversations/{id} で編集できる項目で、
+        文字起こしは 10 分の録音で 4 分ほどかかる。
+        無条件に代入すると、その数分の間に利用者が入れた内容が、
+        警告も履歴もなく消える。
+
+    文字起こしの処理自体は走る（保存の直前で止める）ので、
+    fake_transcriber は呼ばれている。
+    """
+    conversation_id = _create_conversation(auth_client)
+    _upload(auth_client, conversation_id)
+    edited_text = "手で直した内容（消えてはいけない）"
+    edited = auth_client.patch(
+        f"/conversations/{conversation_id}", json={"transcript": edited_text}
+    )
+    assert edited.status_code == 200, edited.text
+
+    result = transcribe_task.transcribe_conversation(conversation_id)
+
+    assert "保存しません" in result
+    assert len(fake_transcriber) == 1
+    db_session.expire_all()
+    conversation = db_session.get(Conversation, conversation_id)
+    assert conversation is not None
+    assert conversation.transcript == edited_text
+
+
 # ================================================================ 依存の組み合わせ
 
 
