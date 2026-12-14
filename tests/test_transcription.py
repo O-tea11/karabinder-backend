@@ -79,6 +79,29 @@ def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture
+def worker_storage(audio_storage: Settings, monkeypatch: pytest.MonkeyPatch) -> Settings:
+    """ジョブが録音を探すバケットを、テスト用のバケット（karabinder-test）に差し替える。
+
+    なぜ必要か（これを書かずに CI で落ちた）:
+        route は get_storage_settings（依存関係）で設定を受け取るので、
+        テストでは dependency_overrides でテスト用のバケットに向く。
+        一方ジョブには依存関係が無く、自分で get_settings() を呼ぶ。
+        差し替えないと、API は karabinder-test に置き、
+        ジョブは開発用の karabinder を探すことになり、
+        ObjectNotFoundError で落ちる。
+
+        手元ではストレージに繋がらずこのテスト自体が実行できなかったため、
+        CI（RustFS あり）で初めて分かった。
+
+    worker_session と対になっている:
+        worker_session は DB、こちらはストレージ。
+        どちらも「worker には FastAPI の依存関係が無い」ことへの対応。
+    """
+    monkeypatch.setattr(transcribe_task, "get_settings", lambda: audio_storage)
+    return audio_storage
+
+
+@pytest.fixture
 def fake_transcriber(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     """文字起こしの処理を、決まった文字列を返すものに差し替える。
 
@@ -145,7 +168,7 @@ def _upload(client: TestClient, conversation_id: int, data: bytes = M4A) -> Any:
 
 def test_job_saves_transcript(
     auth_client: TestClient,
-    audio_storage: Settings,
+    worker_storage: Settings,
     db_session: Session,
     worker_session: None,
     fake_transcriber: list[Path],
@@ -170,7 +193,7 @@ def test_job_saves_transcript(
 
 def test_job_result_does_not_contain_the_transcript(
     auth_client: TestClient,
-    audio_storage: Settings,
+    worker_storage: Settings,
     worker_session: None,
     fake_transcriber: list[Path],
 ) -> None:
@@ -215,7 +238,7 @@ def test_job_does_nothing_without_audio(
 
 def test_job_removes_the_temporary_file(
     auth_client: TestClient,
-    audio_storage: Settings,
+    worker_storage: Settings,
     worker_session: None,
     fake_transcriber: list[Path],
 ) -> None:
@@ -257,7 +280,7 @@ def test_upload_enqueues_the_job(
 
 def test_worker_runs_the_enqueued_job(
     auth_client: TestClient,
-    audio_storage: Settings,
+    worker_storage: Settings,
     audio_queue: Any,
     job_settings: Settings,
     db_session: Session,

@@ -25,6 +25,7 @@ import tempfile
 from pathlib import Path
 
 from app.core import storage
+from app.core.config import get_settings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 
@@ -84,9 +85,12 @@ def transcribe_conversation(conversation_id: int) -> str:
         RQ はジョブの引数を Redis に保存する。音声や文字起こしを渡すと
         その中身が Redis に残る。ID だけ渡し、必要なものは worker が取りに行く。
 
-    セッションを自分で開く理由:
-        worker は HTTP を通らないので、FastAPI の依存関係（get_db）が使えない。
-        SessionLocal から直接開き、終わったら閉じる。
+    セッションと設定を自分で用意する理由:
+        worker は HTTP を通らないので、FastAPI の依存関係（get_db・get_storage_settings）
+        が使えない。SessionLocal と get_settings から直接作る。
+        テストはこのモジュールの SessionLocal と get_settings を差し替えて、
+        テスト用の DB とバケットに向ける（TRN-14。差し替えるのは向き先だけで、
+        DB もストレージも本物に接続する）。
 
     録音が無い・会話記録が無い場合:
         例外にせず、何もせずに終わる（ジョブは成功扱い）。
@@ -113,7 +117,12 @@ def transcribe_conversation(conversation_id: int) -> str:
     #   録音は第三者の声を含むので、処理が終わったら残さない（TRN-08）。
     #   delete=True の NamedTemporaryFile は Windows で「開いたまま他から読めない」
     #   問題があるため、自分で作って finally で消す。
-    stored = storage.get_object(audio_key)
+    # settings を明示して渡す理由:
+    #   route は get_storage_settings（依存関係）で受け取った設定を渡すが、
+    #   worker には依存関係が無い。ここで get_settings() を呼んで渡すことで、
+    #   テストがこのモジュールの get_settings を差し替えれば
+    #   テスト用のバケットに向けられる（route の dependency_overrides と同じ役割）
+    stored = storage.get_object(audio_key, settings=get_settings())
     with tempfile.TemporaryDirectory() as work_dir:
         audio_path = Path(work_dir) / f"conversation-{conversation_id}{_SUFFIX}"
         audio_path.write_bytes(stored.data)
