@@ -179,7 +179,7 @@ uv run python -m app.workers.tasks.ping 1 hello
 **初回のジョブで、モデル（`large-v3-turbo` で 1.5 GB ほど）が `models/whisper/` にダウンロードされます。**
 ダウンロードの間ジョブは進まないので、最初の 1 回だけ時間がかかります（`models/` は `.gitignore` で除外済み）。
 
-処理にかかる時間は、worker を動かす機械によって大きく変わります。手元の目安を測るには次を実行します。
+処理にかかる時間は、worker を動かす機械によって大きく変わります。4 コアの CPU（GPU 無し）では **10 分の録音で約 4 分**でした（実時間の 0.38 倍。詳細は [docs/14-transcription.md](docs/14-transcription.md) §6）。手元の目安を測るには次を実行します。
 
 ```bash
 uv run python -m scripts.measure_transcription <音声ファイル>
