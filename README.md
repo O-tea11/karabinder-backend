@@ -182,7 +182,7 @@ uv run python -m app.workers.tasks.ping 1 hello
 処理にかかる時間は、worker を動かす機械によって大きく変わります。手元の目安を測るには次を実行します。
 
 ```bash
-uv run python scripts/measure_transcription.py <音声ファイル>
+uv run python -m scripts.measure_transcription <音声ファイル>
 ```
 
 モデルを替える・GPU を使う場合は、`.env` の `TRANSCRIPTION_*`（`.env.example` を参照）で設定します。

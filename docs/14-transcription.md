@@ -92,7 +92,7 @@ huggingface.co:443 — connect_rejected, HTTP 403
 そこで、計測用のスクリプトを用意しました。
 
 ```sh
-uv run python scripts/measure_transcription.py <音声ファイル>
+uv run python -m scripts.measure_transcription <音声ファイル>
 ```
 
 モデルの読み込みと文字起こしを分けて表示します。読み込みは worker の起動後 1 回だけなので、2 本目以降のジョブには影響しません。

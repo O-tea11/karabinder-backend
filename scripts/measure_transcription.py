@@ -1,10 +1,17 @@
 """文字起こしにかかる時間を測る（Issue #25 の完了条件「処理時間の目安」）。
 
 使い方:
-    uv run python scripts/measure_transcription.py <音声ファイル>
+    uv run python -m scripts.measure_transcription <音声ファイル>
 
     例:
-        uv run python scripts/measure_transcription.py ~/Desktop/test-10min.m4a
+        uv run python -m scripts.measure_transcription ~/Desktop/test-10min.m4a
+
+    -m で実行する理由:
+        `python scripts/measure_transcription.py` だと、import の探索先に入るのは
+        スクリプトの置き場所（scripts/）で、プロジェクトの根ではない。
+        そのため `from app.core...` が ModuleNotFoundError になる。
+        `-m` なら今いるディレクトリが探索先に入る。
+        worker の起動（`uv run python -m app.workers`）と同じ形。
 
 何をするか:
     1. 設定（TRANSCRIPTION_* の環境変数）どおりにモデルを読み込む
@@ -34,7 +41,7 @@ from app.core.transcription import load_model
 def main() -> None:
     """音声ファイルを 1 つ受け取り、読み込みと文字起こしの時間を表示する。"""
     if len(sys.argv) < 2:
-        sys.exit("使い方: uv run python scripts/measure_transcription.py <音声ファイル>")
+        sys.exit("使い方: uv run python -m scripts.measure_transcription <音声ファイル>")
     audio_path = Path(sys.argv[1])
     if not audio_path.exists():
         sys.exit(f"ファイルがありません: {audio_path}")
