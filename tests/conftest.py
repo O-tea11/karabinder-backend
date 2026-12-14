@@ -175,13 +175,17 @@ def _storage_test_settings() -> Settings:
     return get_settings().model_copy(update={"storage_bucket": TEST_STORAGE_BUCKET})
 
 
-# 名刺画像の API が使うキーの接頭辞（docs/specs/card-image.md IMG-02）
+# API が自分でキーを決めるものの接頭辞。
+#   名刺画像 … cards/{id}/image（docs/specs/card-image.md IMG-02）
+#   録音     … conversations/{id}/audio（docs/specs/conversation-audio.md AUD-02）
 CARD_IMAGE_PREFIX = "cards/"
+CONVERSATION_AUDIO_PREFIX = "conversations/"
 
 
-def _delete_card_images(settings: Settings) -> None:
+def _delete_storage_prefix(settings: Settings, prefix: str) -> None:
+    """テスト用のバケットから、その接頭辞のオブジェクトをすべて消す。"""
     client = get_client(settings)
-    listed = client.list_objects_v2(Bucket=settings.storage_bucket, Prefix=CARD_IMAGE_PREFIX)
+    listed = client.list_objects_v2(Bucket=settings.storage_bucket, Prefix=prefix)
     for item in listed.get("Contents", []):
         client.delete_object(Bucket=settings.storage_bucket, Key=item["Key"])
 
@@ -201,11 +205,27 @@ def image_storage() -> Iterator[Settings]:
     """
     settings = _storage_test_settings()
     ensure_bucket(settings=settings)
-    _delete_card_images(settings)
+    _delete_storage_prefix(settings, CARD_IMAGE_PREFIX)
     try:
         yield settings
     finally:
-        _delete_card_images(settings)
+        _delete_storage_prefix(settings, CARD_IMAGE_PREFIX)
+
+
+@pytest.fixture
+def audio_storage() -> Iterator[Settings]:
+    """録音のテスト用に、テスト用のバケットを用意して conversations/ 以下を前後で空にする。
+
+    image_storage と同じ仕組み（録音の API もキーを自分で決めるため、
+    テストごとの接頭辞を付けられない）。消す範囲だけが違う。
+    """
+    settings = _storage_test_settings()
+    ensure_bucket(settings=settings)
+    _delete_storage_prefix(settings, CONVERSATION_AUDIO_PREFIX)
+    try:
+        yield settings
+    finally:
+        _delete_storage_prefix(settings, CONVERSATION_AUDIO_PREFIX)
 
 
 @dataclass(frozen=True)

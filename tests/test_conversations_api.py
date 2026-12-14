@@ -70,20 +70,39 @@ def test_add_conversation_with_met_at_only(auth_client: TestClient, card_id: int
 
 
 def test_add_conversation_with_all_fields(auth_client: TestClient, card_id: int) -> None:
-    """全項目を送ったときに、そのまま保存されて返ること。"""
+    """入力できる全項目を送ったときに、そのまま保存されて返ること。"""
     body = _add(
         auth_client,
         card_id,
         event_name="◯◯展示会",
-        audio_url="conversations/1/audio.m4a",
         transcript="本日はありがとうございました。……",
         summary="新しい在庫管理の仕組みを探している",
     )
 
     assert body["event_name"] == "◯◯展示会"
-    assert body["audio_url"] == "conversations/1/audio.m4a"
     assert body["transcript"] == "本日はありがとうございました。……"
     assert body["summary"] == "新しい在庫管理の仕組みを探している"
+
+
+def test_add_conversation_ignores_audio_in_body(auth_client: TestClient, card_id: int) -> None:
+    """本文に録音の場所を書いても無視されること（#20）。
+
+    録音のキーを書き込めるのはアップロードの API だけ（AUD-04）。
+    入力で指定できると、保存していない音声のキーを書けてしまい、
+    「録音があることになっているのに取れない」状態を作れる。
+    """
+    response = auth_client.post(
+        f"/cards/{card_id}/conversations",
+        json={
+            "met_at": MET_AT,
+            "audio_url": "/conversations/999/audio",
+            "audio_key": "conversations/999/audio",
+        },
+    )
+
+    assert response.status_code == 201
+    # 録音が無いので null のまま
+    assert response.json()["audio_url"] is None
 
 
 def test_add_conversation_without_met_at_returns_422(auth_client: TestClient, card_id: int) -> None:

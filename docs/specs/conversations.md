@@ -27,7 +27,8 @@
 | 名刺の詳細に会話記録を含めて返す | #13 |
 | 「最後に会った日」順の並べ替え | #14 |
 | 自由メモ | [notes.md](./notes.md)（#15） |
-| 録音のアップロード、文字起こし、要約 | #20、#25、#26 |
+| 録音のアップロードと取得 | [conversation-audio.md](./conversation-audio.md)（#20） |
+| 文字起こし、要約 | #25、#26 |
 | 話者の分離、課題の抽出、ベクトル検索 | #25、#27、#30、#31 |
 
 ---
@@ -42,7 +43,7 @@
 | `card_id` | integer | 不可 | `cards.id` への外部キー。インデックスあり |
 | `met_at` | timestamptz | 不可 | 会った日時。インデックスあり |
 | `event_name` | varchar(255) | 可 | イベント名（「◯◯展示会」など） |
-| `audio_url` | varchar(1024) | 可 | 録音の場所（オブジェクトストレージのキー） |
+| `audio_key` | varchar(1024) | 可 | 録音の場所（オブジェクトストレージのキー）。詳細は [conversation-audio.md](./conversation-audio.md) |
 | `transcript` | text | 可 | 文字起こしの全文 |
 | `summary` | text | 可 | 要約 |
 | `created_at` | timestamptz | 不可 | 登録日時。DB が入れる |
@@ -94,6 +95,7 @@
 - **CONV-27** 一覧と名刺の詳細では `transcript` を返さない。`transcript` は上限のない列で、一覧に含めると応答の大きさに上限が無くなるため。
 - **CONV-28** 全文は 1 件取得（`GET /conversations/{conversation_id}`）で返す。
 - **CONV-29** `summary`（要約）は、どちらの形にも含める。一覧で読むのは要約であるため。
+- **CONV-31** `audio_url`（録音を取得する API の相対パス）も、どちらの形にも含める。入力には含めない（[conversation-audio.md](./conversation-audio.md) AUD-04〜AUD-06）。
 
 ### 4.1 追加（`POST /cards/{card_id}/conversations`）
 
@@ -198,4 +200,5 @@ API のテストは `tests/test_conversations_api.py`。
 | 2026-12-08 | セルフレビューで追記: テストに渡る DB が空であることの確認（tests/test_db_isolation.py）|
 | 2026-12-08 | #12 の API（第 4 章 CONV-10〜CONV-26、テスト T-13〜T-29）を追加 |
 | 2026-12-09 | #13 で出力を 2 つの形に分け（CONV-27〜CONV-29）、1 件取得（CONV-30）を追加。CONV-20 の未解決事項を解決済みにした |
+| 2026-12-11 | #20 で `audio_url` 列を `audio_key` に改名し、入力から外した（CONV-31）。録音の API は conversation-audio.md に分けた |
 | 2026-12-08 | セルフレビューで追記: 一覧の応答の大きさ（CONV-20 の注記）を #13 で決める未解決事項として記録 |

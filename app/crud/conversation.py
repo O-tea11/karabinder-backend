@@ -115,6 +115,24 @@ def update_conversation(
     return conversation
 
 
+def set_conversation_audio_key(
+    db: Session, conversation: Conversation, audio_key: str
+) -> Conversation:
+    """録音のキーを記録する（AUD-04）。
+
+    専用の関数にしている理由:
+        audio_key は利用者の入力（ConversationUpdate）では変えられない項目で、
+        書き込めるのは音声を保存し終えたアップロードの API だけ。
+        専用の関数にしておくと、「どこから audio_key が書き換わるか」を
+        この関数の呼び出し元だけ見れば追える
+        （名刺画像の set_card_image_key と同じ）。
+    """
+    conversation.audio_key = audio_key
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
 def delete_conversation(db: Session, conversation: Conversation) -> None:
     """会話記録を削除する（物理削除）。
 

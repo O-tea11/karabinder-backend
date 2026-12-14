@@ -7,6 +7,8 @@
 | CurrentUser | `user: CurrentUser` と引数に書くだけでログイン必須にする型の別名 |
 | get_owned_card | URL の card_id から「ログイン中のユーザーの名刺」を取得し、無ければ 404 |
 | OwnedCard | `card: OwnedCard` と引数に書くだけで上記を行う型の別名 |
+| get_owned_conversation | 同じことを会話記録について行う（持ち主は名刺をたどる） |
+| OwnedConversation | `conversation: OwnedConversation` と書くだけで上記を行う型の別名 |
 | get_job_queue / JobQueue | ジョブキュー（RQ の Queue）。テストで差し替えられるよう依存関係にする |
 | get_storage_settings / StorageSettings | ストレージの設定。テストで差し替えられるようにする |
 
@@ -24,9 +26,11 @@ from rq import Queue
 from app.core.config import Settings, get_settings
 from app.core.security import InvalidAccessTokenError, decode_access_token
 from app.crud import card as crud_card
+from app.crud import conversation as crud_conversation
 from app.crud import user as user_crud
 from app.db.session import DbSession
 from app.models.card import Card
+from app.models.conversation import Conversation
 from app.models.user import User
 from app.workers.queue import get_queue
 
@@ -161,3 +165,36 @@ def get_owned_card(card_id: int, user: CurrentUser, db: DbSession) -> Card:
 #   def create_note(card: OwnedCard, ...) -> ...:
 # と書くだけで、ログインの確認・名刺の取得・持ち主の確認・404 が行われる。
 OwnedCard = Annotated[Card, Depends(get_owned_card)]
+
+
+def conversation_not_found(conversation_id: int) -> HTTPException:
+    """「会話記録が見つからない」の 404 を組み立てる。
+
+    名刺（card_not_found）と同じ理由で 1 か所にまとめている。
+    他人の会話記録でも、存在しない場合と同じ文面にする（CONV-13）。
+    """
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"会話記録が見つかりません (id={conversation_id})",
+    )
+
+
+def get_owned_conversation(conversation_id: int, user: CurrentUser, db: DbSession) -> Conversation:
+    """URL の conversation_id に対応する「ログイン中のユーザーの会話記録」を返す。
+
+    名刺の get_owned_card と同じ役割（Issue #53）。
+    会話記録は持ち主を持たないため、crud 側で cards と JOIN して
+    「その名刺の持ち主がこのユーザーか」を確かめる（CONV-13）。
+
+    1 件取得・編集・削除・録音の保存・録音の取得の 5 か所で使う。
+    引数に書いた時点で確認が済むので、書き忘れが起きない。
+    """
+    conversation = crud_conversation.get_conversation(db, conversation_id, owner_id=user.id)
+    if conversation is None:
+        raise conversation_not_found(conversation_id)
+    return conversation
+
+
+# エンドポイントの引数で使う型の別名。
+#   def get_conversation(conversation: OwnedConversation) -> ...:
+OwnedConversation = Annotated[Conversation, Depends(get_owned_conversation)]

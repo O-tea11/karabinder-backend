@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from app.core.config import Settings, get_settings
 
@@ -34,6 +34,21 @@ if TYPE_CHECKING:
 # S3 が「無い」ことを表すエラーコード。
 # GetObject は NoSuchKey、HeadObject / HeadBucket は本文が無いため HTTP の "404" で返ってくる
 _NOT_FOUND_CODES = {"NoSuchKey", "NoSuchBucket", "404"}
+
+# ストレージに繋がらない・設定が誤っているときに botocore が送出する例外の組。
+#
+# 2 系統ある:
+#   BotoCoreError … 接続できない・時間切れなど、通信そのものの失敗
+#   ClientError   … ストレージが応答したがエラーだった（認証の誤り、バケットが無い など）
+#
+# ここに置いている理由:
+#   botocore を知っているのはこのモジュールだけにする。
+#   route 側は「この組を捕まえて 503 にする」とだけ書けばよく、
+#   捕まえる例外が増えたときに直すのが 1 か所で済む
+#   （以前は名刺画像と録音の route に同じ組が複製されていた）。
+#
+# キーが無い場合だけは ObjectNotFoundError として区別される（STG-09）。
+CONNECTION_ERRORS = (BotoCoreError, ClientError)
 
 
 class ObjectNotFoundError(Exception):
