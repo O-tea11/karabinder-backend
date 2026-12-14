@@ -18,11 +18,22 @@ requires-python = ">=3.13,<3.14"
 # 実際に使う厳密なバージョンは uv.lock に固定する（下限だけだと再現性がないため）。
 dependencies = [
     "alembic>=1.20.1",
+    # 音声の読み込み（FFmpeg の Python 版）。faster-whisper が中で使う。
+    #
+    # 上限を付けている理由:
+    #   faster-whisper 1.2.1 は av.open(..., metadata_errors="ignore") を呼ぶが、
+    #   PyAV 17 でこの引数が無くなった。17 以降を入れると、音声を読む時点で
+    #   TypeError になり、文字起こしが必ず失敗する。
+    #   faster-whisper 側の指定は av>=11 だけで上限が無いため、
+    #   何も書かないと最新（19 系）が入ってしまう。
+    #   faster-whisper が追随したら、この上限は外す。
+    "av>=16,<17",
     # fastapi[standard] には uvicorn（ASGI サーバー）、fastapi-cli、httpx、
     # python-multipart（ファイルアップロード用）などがまとめて入る。
     "boto3>=1.44.20",
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
+    "faster-whisper>=1.2.1",
     "psycopg[binary]>=3.3.9",
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
@@ -97,6 +108,16 @@ python_version = "3.13"
 strict = true
 # エラーの行にどのルールで引っかかったかを表示する（修正時に調べやすい）
 show_error_codes = true
+
+# faster-whisper は型情報（py.typed）を同梱していないため、strict では
+# 「型が分からない module を import している」として止まる。
+# ライブラリ側が型を出していないだけで、こちらでできることが無いので、
+# このライブラリに限って警告を外す。
+# 範囲を module ごとに限るのが要点で、全体で ignore_missing_imports を
+# 有効にすると、本来 import ミスで気づけるものまで通ってしまう。
+[[tool.mypy.overrides]]
+module = ["faster_whisper.*"]
+ignore_missing_imports = true
 
 # ------------------------------------------------------------------------------
 # pytest（テスト）
