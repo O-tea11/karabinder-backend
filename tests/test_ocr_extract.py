@@ -17,7 +17,7 @@ def line(text: str, top: int, height: int = 20, left: int = 60) -> OcrLine:
     return OcrLine(text=text, top=top, left=left, height=height)
 
 
-# YomiToku でダミーの名刺画像を読んだときに近い行（docs/12-card-ocr.md §2）
+# YomiToku でダミーの名刺画像を読んだときに近い行（docs/15-card-ocr.md §2）
 TYPICAL_CARD = [
     line("株式会社サンプル商事", 60, 28),
     line("営業本部 第一営業部", 117, 22),

@@ -5,12 +5,13 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import DateTime, ForeignKey, String, func
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
+    from app.models.note import Note
 
 
 class Card(Base):
@@ -87,7 +88,7 @@ class Card(Base):
     # （docs/specs/card-image.md §2・§3、docs/11-card-image.md §5）
     image_key: Mapped[str | None] = mapped_column(String(1024))
 
-    # ---- 名刺画像の OCR（docs/specs/card-ocr.md §3、docs/12-card-ocr.md §6〜§7）----
+    # ---- 名刺画像の OCR（docs/specs/card-ocr.md §3、docs/15-card-ocr.md §6〜§7）----
     #
     # OCR の状態: queued / running / done / failed。一度も OCR していなければ NULL。
     # Enum 型にしていない理由: 状態を増やすたびに PostgreSQL の型の変更（マイグレーション）が
@@ -125,6 +126,27 @@ class Card(Base):
         onupdate=func.now(),
     )
 
+    # 最後に会った日（会話記録の met_at の最大値）。
+    #
+    # query_expression について:
+    #   「列ではなく、問い合わせのときに計算して入れる項目」を宣言する仕組み。
+    #   テーブルに列は作られないので、マイグレーションは要らない。
+    #
+    #   値は crud 側で with_expression(Card.last_met_at, ...) を付けたときに入る。
+    #   付けずに取得した場合は None になる。そのため、この項目を API に返す
+    #   取得関数（app/crud/card.py の list_cards・get_card・
+    #   get_card_detail）には必ず with_expression を付ける。
+    #
+    # 列にしない理由:
+    #   会話記録を足すたびに名刺側を書き換えることになり、
+    #   同じ事実が 2 か所に存在して食い違う余地ができる。
+    #   集計は読むときに DB に計算させる。
+    #
+    # Python 側で計算しない理由:
+    #   card.conversations を読んで max を取ると、名刺の件数ぶん
+    #   問い合わせが増える（N+1）。50 件の一覧で 51 回になる。
+    last_met_at: Mapped[datetime | None] = query_expression()
+
     # この名刺にひもづく会話記録。
     #
     # Mapped[list["Conversation"]] で「1 対多」になる。
@@ -148,6 +170,18 @@ class Card(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="desc(Conversation.met_at), desc(Conversation.id)",
+    )
+
+    # この名刺に書いたメモ。
+    #
+    # 会話記録（conversations）と同じ作りにしてある。
+    # order_by を指定する理由は同じで、指定しないと並び順が DB の都合になる。
+    # メモには「会った日時」が無いので、登録の新しい順（created_at の降順）にする。
+    notes: Mapped[list["Note"]] = relationship(
+        back_populates="card",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="desc(Note.created_at), desc(Note.id)",
     )
 
     def __repr__(self) -> str:

@@ -116,6 +116,8 @@ karabinder-backend/
 ├── tests/
 │   ├── conftest.py           # ★テスト用 DB・テストクライアントの準備
 │   └── test_health.py
+├── scripts/                  # 手で動かす道具（CI では動かさない）
+│   └── measure_transcription.py  # 文字起こしの時間を測る（#25）
 └── docs/                     # 学習ドキュメント（既存）
 ```
 

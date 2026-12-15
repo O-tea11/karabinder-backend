@@ -1,7 +1,7 @@
 """add ocr columns to cards
 
 Revision ID: bd34d85085f6
-Revises: abe63531d2fe
+Revises: 70c6d517138a
 Create Date: 2026-12-08 15:27:32.552674
 
 upgrade()   : このマイグレーションを適用したときに実行される（alembic upgrade head）
@@ -22,7 +22,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = 'bd34d85085f6'
-down_revision: str | Sequence[str] | None = 'abe63531d2fe'
+down_revision: str | Sequence[str] | None = '70c6d517138a'
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

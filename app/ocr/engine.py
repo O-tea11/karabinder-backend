@@ -1,6 +1,6 @@
 """画像から文字の行を読み取る OCR エンジン。仕様は docs/specs/card-ocr.md §4.2〜§4.3。
 
-OcrEngine という形（Protocol）に抽象化している理由（OCR-10、docs/12-card-ocr.md §4）:
+OcrEngine という形（Protocol）に抽象化している理由（OCR-10、docs/15-card-ocr.md §4）:
     YomiToku は重い任意の依存（ocr）なので、CI には入れない。
     「画像を受け取り、行を返す」という形だけを決めておけば、テストでは
     決まった行を返す偽物のエンジンに差し替えて、ジョブの流れを確かめられる。
@@ -23,7 +23,7 @@ class OcrLine:
     """読み取った 1 行（OCR-14）。
 
     座標はすべて画像の左上を原点とするピクセル。
-    height は行の高さで、文字の大きさの目安になる（氏名の推定に使う。docs/12-card-ocr.md §5）。
+    height は行の高さで、文字の大きさの目安になる（氏名の推定に使う。docs/15-card-ocr.md §5）。
     """
 
     text: str

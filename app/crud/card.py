@@ -17,12 +17,15 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.orm import Session, selectinload, with_expression
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
+from app.models.conversation import Conversation
 from app.schemas.card import CardCreate, CardUpdate
 
 
@@ -81,6 +84,41 @@ def _escape_like(term: str) -> str:
     後の処理で二重化してしまい、パターンが壊れる。
     """
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _last_met_at_expression() -> ScalarSelect[datetime]:
+    """名刺ごとの「最後に会った日」を求める副問い合わせを組み立てる。
+
+    scalar_subquery について:
+        「1 行 1 列だけを返す問い合わせ」を、列と同じように使える形にする。
+        外側の Card.id を参照しているため、名刺ごとに評価される
+        （相関副問い合わせ）。SQL ではこうなる。
+
+            SELECT cards.*, (SELECT max(conversations.met_at)
+                             FROM conversations
+                             WHERE conversations.card_id = cards.id) AS last_met_at
+            FROM cards WHERE cards.owner_id = :owner_id
+
+        会話記録が 1 件も無い名刺では NULL になる（CARD-60）。
+
+        名刺が何件あっても、発行される SQL は 1 本のままになる。
+        ただし「費用が一定」ではない。並べ替えの基準に使っているため、
+        ページに載る分だけでなく、その人の名刺すべてについて評価される
+        （実行計画は docs/10-phase4-conversations.md 4.1）。
+
+    Python 側で計算しない理由:
+        card.conversations を読んで max を取る書き方は、名刺の件数ぶん
+        問い合わせが増える（N+1）。50 件の一覧で 51 回になる。集計は DB の仕事。
+
+    関数にしている理由:
+        値を入れる（with_expression）と並べ替えに使う（order_by）の
+        両方で同じ式が必要になる。
+    """
+    return (
+        select(func.max(Conversation.met_at))
+        .where(Conversation.card_id == Card.id)
+        .scalar_subquery()
+    )
 
 
 def list_cards(
@@ -154,7 +192,15 @@ def list_cards(
         list_cards(db, 50, 0) と書けなくなるので、
         呼び出し側で limit と offset の順番を取り違えられない。
     """
-    stmt = select(Card).where(Card.owner_id == owner_id)
+    # with_expression で、モデルの last_met_at（query_expression）に
+    # 副問い合わせの結果を入れる。これで Card.last_met_at がそのまま読めるので、
+    # CardRead への詰め替えで特別な処理が要らない。
+    last_met_at = _last_met_at_expression()
+    stmt = (
+        select(Card)
+        .options(with_expression(Card.last_met_at, last_met_at))
+        .where(Card.owner_id == owner_id)
+    )
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
@@ -169,7 +215,26 @@ def list_cards(
             )
         )
 
-    stmt = stmt.order_by(Card.created_at.desc(), Card.id.desc()).limit(limit).offset(offset)
+    # 並び順（CARD-17）:
+    #   1. last_met_at の降順 … 最近会った人を上に出す
+    #   2. nullslast()        … 会話記録が無い名刺を後ろにまとめる
+    #   3. created_at の降順  … 同じ日に会った名刺、および会話記録が無い
+    #                            名刺の中での順番
+    #   4. id の降順          … それでも同値になる場合の決着（#7 と同じ）
+    #
+    # nullslast() が必要な理由:
+    #   PostgreSQL は降順のとき NULL を先に置く（NULLS FIRST が既定）。
+    #   指定しないと、会話記録が 1 件も無い名刺が一覧の先頭に並んでしまう。
+    stmt = (
+        stmt.order_by(
+            last_met_at.desc().nullslast(),
+            Card.created_at.desc(),
+            Card.id.desc(),
+        )
+        .limit(limit)
+        .offset(offset)
+    )
+
     return db.scalars(stmt).all()
 
 
@@ -193,8 +258,53 @@ def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         HTTP なら 404 だが、ワーカーから呼ぶ場合は「スキップして次へ」が
         正しいこともある。crud 層は HTTP を知らないままにしておく。
     """
-    stmt = select(Card).where(Card.id == card_id, Card.owner_id == owner_id)
+    stmt = (
+        select(Card)
+        .options(with_expression(Card.last_met_at, _last_met_at_expression()))
+        .where(Card.id == card_id, Card.owner_id == owner_id)
+    )
     return db.scalars(stmt).one_or_none()
+
+
+def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
+    """名刺を 1 件取得する。会話記録とメモも一緒に読み込む。
+
+    selectinload を使う理由（N+1 問題）:
+        何も指定しないと、card.conversations に触れた瞬間に
+        SQLAlchemy が別の SELECT を発行する（遅延読み込み）。
+        名刺 1 件なら問い合わせは 2 回で済むが、一覧で 50 件の名刺について
+        会話記録を読むと「1 回（名刺の一覧）+ 50 回（各名刺の会話記録）」= 51 回になる。
+        これを N+1 問題と呼ぶ。
+
+        selectinload は、必要な名刺を取ったあとで
+        「その名刺に属する会話記録」をまとめて 1 回で取る。
+
+            SELECT * FROM cards WHERE id = :id AND owner_id = :owner_id
+            SELECT * FROM conversations WHERE card_id IN (:id)
+
+        会話記録が 1 件でも 100 件でも、問い合わせは 2 回のままになる。
+
+    joinedload（JOIN で 1 回にまとめる方式）を選ばなかった理由:
+        1 対多で JOIN すると、名刺の列が会話記録の件数ぶん繰り返されて返る
+        （名刺 1 件 × 会話記録 100 件 = 100 行、名刺の内容が 100 回）。
+        会話記録の件数が増えるほど無駄が増えるため、
+        「件数が読めない 1 対多」では selectinload が向く。
+        1 対 1 や多対 1（名刺 → 持ち主など）では joinedload が向く。
+
+    get_card と分けている理由:
+        編集・削除は会話記録もメモも使わないので、読み込む必要がない。
+        常に読み込む作りにすると、使わない問い合わせが毎回 1 回増える。
+    """
+    stmt = (
+        select(Card)
+        .options(
+            selectinload(Card.conversations),
+            selectinload(Card.notes),
+            with_expression(Card.last_met_at, _last_met_at_expression()),
+        )
+        .where(Card.id == card_id, Card.owner_id == owner_id)
+    )
+    return db.scalars(stmt).first()
 
 
 def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
@@ -321,7 +431,7 @@ def update_card_ocr(
         比べてから書き込むまでの間に撮り直しが起きたとき、古い結果で上書きしてしまう。
         条件付きの UPDATE なら、比べることと書き込むことを DB が 1 度に（不可分に）行う。
         一致する行が無ければ 0 行の更新になるだけで、何も書き換わらない。
-        rowcount は「条件に一致して更新された行の数」（docs/12-card-ocr.md §7）。
+        rowcount は「条件に一致して更新された行の数」（docs/15-card-ocr.md §7）。
 
     route ではなく worker から呼ぶ関数なので、持ち主での絞り込みはしない。
     ジョブを積んだ時点で、API が持ち主を確かめている。

@@ -1,7 +1,7 @@
 """本物の YomiToku で、ダミーの名刺画像を読むテスト（仕様書 docs/specs/card-ocr.md T-14）。
 
 `uv sync --extra ocr` で YomiToku を入れた環境でだけ動く。入っていなければ skip する
-（CI では入れないので skip される。docs/12-card-ocr.md §4）。
+（CI では入れないので skip される。docs/15-card-ocr.md §4）。
 
 初回はモデルを HuggingFace からダウンロードするので時間がかかる（以後はキャッシュを使う）。
 画像や文字を外部に送ることはない。

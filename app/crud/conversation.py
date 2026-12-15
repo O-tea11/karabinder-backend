@@ -115,6 +115,36 @@ def update_conversation(
     return conversation
 
 
+def set_conversation_audio_key(
+    db: Session, conversation: Conversation, audio_key: str
+) -> Conversation:
+    """録音のキーを記録し、前の文字起こしを消す（AUD-04、TRN-18）。
+
+    専用の関数にしている理由:
+        audio_key は利用者の入力（ConversationUpdate）では変えられない項目で、
+        書き込めるのは音声を保存し終えたアップロードの API だけ。
+        専用の関数にしておくと、「どこから audio_key が書き換わるか」を
+        この関数の呼び出し元だけ見れば追える
+        （名刺画像の set_card_image_key と同じ）。
+
+    transcript を消す理由（TRN-18）:
+        録音が差し替わると、前の文字起こしはその録音の内容ではなくなる。
+        残しておくと、画面には古い録音の文字起こしが出たままになる。
+
+        文字起こしのジョブ側と対になっている:
+            ジョブは transcript が空のときだけ保存する（TRN-17）。
+            そうしないと、文字起こしを待っている数分の間に利用者が
+            手で直した内容を、ジョブが黙って上書きしてしまう。
+            「消すのはアップロード、書くのはジョブ」と役割を分けることで、
+            手で直した内容が消えるのはアップロードした本人の操作のときだけになる。
+    """
+    conversation.audio_key = audio_key
+    conversation.transcript = None
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
 def delete_conversation(db: Session, conversation: Conversation) -> None:
     """会話記録を削除する（物理削除）。
 

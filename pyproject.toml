@@ -18,11 +18,22 @@ requires-python = ">=3.13,<3.14"
 # 実際に使う厳密なバージョンは uv.lock に固定する（下限だけだと再現性がないため）。
 dependencies = [
     "alembic>=1.20.1",
+    # 音声の読み込み（FFmpeg の Python 版）。faster-whisper が中で使う。
+    #
+    # 上限を付けている理由:
+    #   faster-whisper 1.2.1 は av.open(..., metadata_errors="ignore") を呼ぶが、
+    #   PyAV 17 でこの引数が無くなった。17 以降を入れると、音声を読む時点で
+    #   TypeError になり、文字起こしが必ず失敗する。
+    #   faster-whisper 側の指定は av>=11 だけで上限が無いため、
+    #   何も書かないと最新（19 系）が入ってしまう。
+    #   faster-whisper が追随したら、この上限は外す。
+    "av>=16,<17",
     # fastapi[standard] には uvicorn（ASGI サーバー）、fastapi-cli、httpx、
     # python-multipart（ファイルアップロード用）などがまとめて入る。
     "boto3>=1.44.20",
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
+    "faster-whisper>=1.2.1",
     "psycopg[binary]>=3.3.9",
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
@@ -39,7 +50,7 @@ dependencies = [
 
 # 任意の依存（extra）。`uv sync --extra ocr` を実行した環境にだけ入る。
 #
-# ocr: 名刺画像の OCR（docs/specs/card-ocr.md §2、docs/12-card-ocr.md §3）。
+# ocr: 名刺画像の OCR（docs/specs/card-ocr.md §2、docs/15-card-ocr.md §3）。
 #   YomiToku は PyTorch に依存し、入れると数百 MB〜1 GB になる。OCR を動かす worker と、
 #   OCR を試す人だけが入れる。API と CI は入れなくても動く（import は関数の中で行う）。
 #   torch・torchvision を直接書いているのは、下の [tool.uv.sources] で
@@ -139,6 +150,16 @@ show_error_codes = true
 # YomiToku は型の情報を持たないので、入っている環境でも同じ扱いにする
 [[tool.mypy.overrides]]
 module = ["yomitoku", "yomitoku.*", "pillow_heif", "cv2", "numpy", "PIL", "PIL.*"]
+ignore_missing_imports = true
+
+# faster-whisper は型情報（py.typed）を同梱していないため、strict では
+# 「型が分からない module を import している」として止まる。
+# ライブラリ側が型を出していないだけで、こちらでできることが無いので、
+# このライブラリに限って警告を外す。
+# 範囲を module ごとに限るのが要点で、全体で ignore_missing_imports を
+# 有効にすると、本来 import ミスで気づけるものまで通ってしまう。
+[[tool.mypy.overrides]]
+module = ["faster_whisper.*"]
 ignore_missing_imports = true
 
 # ------------------------------------------------------------------------------

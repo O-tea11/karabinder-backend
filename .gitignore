@@ -23,7 +23,9 @@ Thumbs.db
 
 # 大きいバイナリ（モデルキャッシュ・音声・画像）
 # 先頭の / はリポジトリ直下のみを対象にする指定。これがないと Python の
-# パッケージである app/models/ まで除外してしまう
+# パッケージである app/models/ まで除外してしまう。
+# 文字起こしのモデル（large-v3-turbo で 1.5 GB ほど）の既定の置き場所
+# models/whisper もここに含まれる（TRANSCRIPTION_MODEL_DIR、TRN-04）
 /models/
 *.pkl
 *.wav

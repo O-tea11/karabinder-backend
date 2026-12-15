@@ -125,6 +125,27 @@ class Settings(BaseSettings):
     # rediss:// は TLS（暗号化）付きの接続。本番のマネージドサービスで使う
     redis_url: str = Field(default="redis://localhost:6379/0", pattern=r"^rediss?://")
 
+    # ---- 文字起こし（faster-whisper）。仕様は docs/specs/transcription.md §3 ----
+    #
+    # 音声を外部に送らず、worker の中で処理する（Issue #25 のメモ、TRN-01）。
+    # 会話には第三者の声が入るため、送り先を増やさない判断。
+
+    # 使うモデル。large-v3-turbo は large-v3 を蒸留したもので、
+    # 精度をほぼ保ったまま速い（docs/14-transcription.md §2）。
+    # 小さいモデル（tiny・base・small）に替えると速くなるが精度が落ちる
+    transcription_model: str = "large-v3-turbo"
+    # モデルを置く場所。数 GB になるのでリポジトリには入れない（.gitignore の /models/）。
+    # 既定を相対パスにしているのは、開発者ごとに同じ場所になるようにするため
+    transcription_model_dir: str = "models/whisper"
+    # 計算に使う装置。"cpu" か "cuda"。GPU がある環境では cuda にすると大幅に速くなる
+    transcription_device: str = "cpu"
+    # 計算の精度。int8 は CPU で速く、メモリも少ない（精度はわずかに落ちる）。
+    # GPU では float16 が標準
+    transcription_compute_type: str = "int8"
+    # 音声の言語。社内の会話は日本語なので固定する。
+    # 空にすると自動判定になるが、短い音声や雑音で外すことがあるため既定では指定する
+    transcription_language: str = "ja"
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。

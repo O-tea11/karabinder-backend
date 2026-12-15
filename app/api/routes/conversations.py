@@ -22,18 +22,55 @@
     「ログイン中のユーザーのものか」を確かめる（docs/specs/conversations.md 第 5 章）。
 """
 
+import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.api.deps import CurrentUser
-from app.crud import card as crud_card
+from app.api.deps import (
+    CurrentUser,
+    JobQueue,
+    OwnedCard,
+    OwnedConversation,
+    StorageSettings,
+    conversation_not_found,
+)
+from app.core import storage
+from app.core.conversation_audio import (
+    MAX_AUDIO_BYTES,
+    conversation_audio_key,
+    detect_audio_type,
+)
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
-from app.schemas.conversation import ConversationCreate, ConversationRead, ConversationUpdate
+from app.schemas.conversation import (
+    ConversationCreate,
+    ConversationRead,
+    ConversationSummaryRead,
+    ConversationUpdate,
+)
+from app.workers.queue import enqueue
+from app.workers.tasks.transcribe import (
+    TRANSCRIBE_TIMEOUT_SECONDS,
+    transcribe_conversation,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["conversations"])
+
+
+# ストレージに接続できないときの 503。
+# 捕まえる例外の組は app/core/storage.py の CONNECTION_ERRORS を使う。
+# 文面は資源ごとに変えるので、組み立てはここ（名刺画像は「画像の保存先」）。
+def _storage_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="録音の保存先に接続できません",
+    )
+
 
 # 404 の説明は 2 本ずつ同じものを使うので、変数にまとめる。
 #
@@ -54,80 +91,71 @@ _CONVERSATION_NOT_FOUND: dict[int | str, dict[str, Any]] = {
 }
 
 
-def _card_not_found(card_id: int) -> HTTPException:
-    """「名刺が見つからない」の 404。
-
-    他人の名刺でも同じ文面にする（存在自体を知らせない。CARD-47）。
-    文面を app/api/routes/cards.py と揃えているのは、
-    クライアントが「どのエンドポイントから来た 404 か」で
-    表示を分けなくて済むようにするため。
-    """
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"名刺が見つかりません (id={card_id})",
-    )
-
-
-def _conversation_not_found(conversation_id: int) -> HTTPException:
-    """「会話記録が見つからない」の 404。他人のものでも同じ文面にする。"""
-    return HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail=f"会話記録が見つかりません (id={conversation_id})",
-    )
-
-
 @router.post(
     "/cards/{card_id}/conversations",
     status_code=status.HTTP_201_CREATED,
     responses=_CARD_NOT_FOUND,
 )
 def create_conversation(
-    card_id: int,
+    card: OwnedCard,
     payload: ConversationCreate,
-    user: CurrentUser,
     db: DbSession,
 ) -> ConversationRead:
     """名刺に会話記録を追加する。
 
-    先に名刺を取得している理由:
-        存在と持ち主の確認を同時に済ませられる。
-        確認せずに INSERT すると、他人の名刺に書き込めてしまう
-        （外部キーは「その名刺があるか」しか見ない）。
+    card: OwnedCard について:
+        ログインの確認・名刺の取得・持ち主の確認・404 を、
+        依存関係（app/api/deps.py の get_owned_card）が行う。
+        確認せずに INSERT すると他人の名刺に書き込めてしまうが
+        （外部キーは「その名刺があるか」しか見ない）、
+        引数に書いた時点で確認が済んでいるので、書き忘れが起きない。
 
-    存在しない名刺・他人の名刺のどちらも 404 にする:
-        403 にすると「その id の名刺は存在する」ことが分かってしまう
-        （CARD-47 と同じ考え方）。
+        存在しない名刺・他人の名刺のどちらも 404 になる
+        （403 にすると「その id の名刺は存在する」ことが分かってしまう。CARD-47）。
     """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
-
-    conversation = crud_conversation.create_conversation(db, payload, card_id=card_id)
+    conversation = crud_conversation.create_conversation(db, payload, card_id=card.id)
     return ConversationRead.model_validate(conversation)
 
 
 @router.get("/cards/{card_id}/conversations", responses=_CARD_NOT_FOUND)
-def list_conversations(card_id: int, user: CurrentUser, db: DbSession) -> list[ConversationRead]:
-    """名刺の会話記録を新しい順に取得する。
+def list_conversations(card: OwnedCard, db: DbSession) -> list[ConversationSummaryRead]:
+    """名刺の会話記録を新しい順に取得する。文字起こしは含まない。
 
     0 件でも 404 にしない理由:
         「この名刺の会話記録の一覧」は名刺がある限り存在していて、
         その中身が空であるだけ。名刺そのものが無い場合だけ 404 にする
         （名刺の一覧と同じ考え方。CARD-20）。
-    """
-    card = crud_card.get_card(db, card_id, owner_id=user.id)
-    if card is None:
-        raise _card_not_found(card_id)
 
-    conversations = crud_conversation.list_conversations(db, card_id=card_id)
-    return [ConversationRead.model_validate(c) for c in conversations]
+    文字起こしを含めない理由:
+        transcript は上限のない列で、1 時間の会話なら数万文字になる。
+        一覧に含めると応答の大きさに上限が無くなる（実測で約 3.0 MB）。
+        一覧で読むのは要約なので、全文は 1 件取得で返す
+        （docs/10-phase4-conversations.md 3.1）。
+    """
+    conversations = crud_conversation.list_conversations(db, card_id=card.id)
+    return [ConversationSummaryRead.model_validate(c) for c in conversations]
+
+
+@router.get("/conversations/{conversation_id}", responses=_CONVERSATION_NOT_FOUND)
+def get_conversation(conversation: OwnedConversation) -> ConversationRead:
+    """会話記録を 1 件取得する。文字起こしの全文を含む。
+
+    このエンドポイントがある理由:
+        一覧と名刺の詳細は文字起こしを含まない（応答が大きくなるため）。
+        「全文を見る」を押したときだけ、ここから取得する。
+
+    パスに card_id を含めない理由:
+        会話記録の id は全体で一意なので要らない。
+        持ち主の確認は依存関係（app/api/deps.py の get_owned_conversation）が
+        行い、crud 側で cards と JOIN して確かめる（CONV-13）。
+    """
+    return ConversationRead.model_validate(conversation)
 
 
 @router.patch("/conversations/{conversation_id}", responses=_CONVERSATION_NOT_FOUND)
 def update_conversation(
-    conversation_id: int,
+    conversation: OwnedConversation,
     payload: ConversationUpdate,
-    user: CurrentUser,
     db: DbSession,
 ) -> ConversationRead:
     """会話記録の一部を更新する。
@@ -143,15 +171,11 @@ def update_conversation(
         「無い記録を編集しようとした」なので 404 が正しい
         （名刺と同じ。docs/05-phase3-cards-crud.md 6.4）。
     """
-    conversation = crud_conversation.get_conversation(db, conversation_id, owner_id=user.id)
-    if conversation is None:
-        raise _conversation_not_found(conversation_id)
-
     try:
         updated = crud_conversation.update_conversation(db, conversation, payload)
     except StaleDataError:
         db.rollback()
-        raise _conversation_not_found(conversation_id) from None
+        raise conversation_not_found(conversation.id) from None
 
     return ConversationRead.model_validate(updated)
 
@@ -161,7 +185,7 @@ def update_conversation(
     status_code=status.HTTP_204_NO_CONTENT,
     responses=_CONVERSATION_NOT_FOUND,
 )
-def delete_conversation(conversation_id: int, user: CurrentUser, db: DbSession) -> None:
+def delete_conversation(conversation: OwnedConversation, db: DbSession) -> None:
     """会話記録を削除する。
 
     204（本文なし）を返す理由と、確認した直後に行が消えていた場合の
@@ -169,8 +193,170 @@ def delete_conversation(conversation_id: int, user: CurrentUser, db: DbSession) 
     0 行に一致する DELETE で SQLAlchemy は例外を投げず警告を出すだけなので、
     その場合も 204 になる。
     """
-    conversation = crud_conversation.get_conversation(db, conversation_id, owner_id=user.id)
-    if conversation is None:
-        raise _conversation_not_found(conversation_id)
-
     crud_conversation.delete_conversation(db, conversation)
+
+
+@router.post(
+    "/conversations/{conversation_id}/audio",
+    responses={
+        **_CONVERSATION_NOT_FOUND,
+        status.HTTP_413_CONTENT_TOO_LARGE: {"description": "録音が上限（50 MB）を超える"},
+        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "m4a・mp3・WAV 以外"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "録音の保存先、または文字起こしの受け付け（ジョブキュー）に接続できない",
+        },
+    },
+)
+def upload_conversation_audio(
+    conversation: OwnedConversation,
+    file: UploadFile,
+    user: CurrentUser,
+    db: DbSession,
+    storage_settings: StorageSettings,
+    queue: JobQueue,
+) -> ConversationRead:
+    """会話の録音をアップロードする。録り直しでは古い録音を置き換える。
+
+    仕様は docs/specs/conversation-audio.md §4、理由は docs/13-conversation-audio.md。
+    名刺画像のアップロード（POST /cards/{id}/image）と同じ作りにしてある。
+
+    処理の順番（AUD-10）:
+        持ち主の確認 → 大きさの確認 → 種類の確認 → ストレージに保存 → DB に記録。
+        検証に失敗したら、ストレージにも DB にも何も書かない。
+        保存してから DB に記録するのは、DB だけ先に書くと
+        「録音が無いのに audio_url を返す会話記録」ができてしまうため。
+
+    def（同期）で書いている理由:
+        ファイルの読み出しも boto3 も同期の処理なので、async def にすると
+        その間イベントループが止まる。def にすると FastAPI がスレッドで実行する。
+
+    queue: JobQueue で受け取る理由（JOB-12）:
+        キューを依存関係で受け取ると、テストが dependency_overrides で
+        テスト用の Redis（DB 15）に差し替えられる。
+        route の中で get_queue() を呼ぶと、テストが開発用の DB 0 に
+        ジョブを積んでしまう。
+
+    user: CurrentUser を受け取っている理由:
+        文字起こしのジョブに「誰が積んだか」を記録するため（JOB-03）。
+        持ち主の確認は OwnedConversation が済ませているが、
+        その中で解決した CurrentUser は FastAPI が使い回すので、
+        ここで受け取っても問い合わせは増えない。
+
+    個人情報の扱い:
+        録音には第三者（会話の相手）の声が入る。保存先は
+        自分たちで用意したストレージ（ローカルは RustFS）だけで、
+        文字起こしも worker の中で行う（faster-whisper）。
+        外部の API には音声もテキストも送らない（TRN-01）。
+    """
+    # 上限 + 1 バイトまでしか読まない（AUD-08）。読めた長さが上限を超えていれば、
+    # 全体を読まなくても「大きすぎる」と分かる
+    data = file.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="録音が大きすぎます（上限 50 MB）",
+        )
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="録音が空です",
+        )
+
+    # 種類はリクエストの Content-Type ではなく、中身の先頭で判定する（AUD-09）
+    content_type = detect_audio_type(data)
+    if content_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="m4a・mp3・WAV の音声だけを受け付けます",
+        )
+
+    key = conversation_audio_key(conversation.id)
+    try:
+        storage.put_object(key, data, content_type=content_type, settings=storage_settings)
+    except storage.CONNECTION_ERRORS:
+        raise _storage_unavailable() from None
+
+    updated = crud_conversation.set_conversation_audio_key(db, conversation, key)
+
+    # 文字起こしのジョブを積む（TRN-02）。実行は worker が後で行う。
+    #
+    # ここで実行しない理由:
+    #   10 分の音声で数分かかるので、リクエストの中で動かすと
+    #   その間クライアントを待たせ、タイムアウトすれば結果も失われる。
+    #
+    # 積めなかったときに 503 にする理由:
+    #   Redis が落ちていると、録音は保存されたのに文字起こしが
+    #   永遠に行われない状態になる。それを 200 で返すと、
+    #   利用者は「文字起こしを待っている」と思い込んでしまう。
+    #   キーは会話記録ごとに決まっているので、同じ録音を送り直せば
+    #   上書きして積み直せる（やり直しが安全）。
+    try:
+        job = enqueue(
+            transcribe_conversation,
+            updated.id,
+            user_id=user.id,
+            timeout=TRANSCRIBE_TIMEOUT_SECONDS,
+            queue=queue,
+        )
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="文字起こしの受け付けに失敗しました（送り直してください）",
+        ) from None
+
+    logger.info("文字起こしのジョブを積みました: job=%s / conversation=%s", job.id, updated.id)
+    return ConversationRead.model_validate(updated)
+
+
+@router.get(
+    "/conversations/{conversation_id}/audio",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "content": {"audio/mp4": {}, "audio/mpeg": {}, "audio/wav": {}},
+            "description": "録音のバイト列",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": "会話記録が存在しない、他のユーザーの会話記録、または録音が無い",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "録音の保存先に接続できない"},
+    },
+)
+def get_conversation_audio(
+    conversation: OwnedConversation, storage_settings: StorageSettings
+) -> Response:
+    """録音を返す。API がストレージから読んで中継する。
+
+    中継する理由（署名付き URL にしない理由）は docs/11-card-image.md §3 と同じ。
+    他の API と同じ Bearer トークンで、同じ持ち主の確認がそのまま使える。
+
+    返すヘッダー:
+        Cache-Control: private, no-cache（AUD-12）
+            録音は第三者の声を含むので、共有キャッシュに置かせない。
+            キーが録り直しで変わらないため、毎回サーバーに確かめさせる。
+        X-Content-Type-Options: nosniff
+            ブラウザに中身から種類を推測させない。
+
+    Content-Disposition を付けていない理由:
+        フロントは音声として再生する（ダウンロードさせるのではない）。
+        ファイル名を決める必要がないので付けない。
+    """
+    no_audio = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="録音がありません")
+    if conversation.audio_key is None:
+        raise no_audio
+    try:
+        stored = storage.get_object(conversation.audio_key, settings=storage_settings)
+    except storage.ObjectNotFoundError:
+        # DB にキーがあるのにストレージに無い場合。利用者から見れば「録音が無い」
+        raise no_audio from None
+    except storage.CONNECTION_ERRORS:
+        raise _storage_unavailable() from None
+
+    return Response(
+        content=stored.data,
+        media_type=stored.content_type,
+        headers={
+            "Cache-Control": "private, no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

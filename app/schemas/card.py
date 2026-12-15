@@ -22,6 +22,9 @@ from datetime import datetime
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field, field_validator
 
+from app.schemas.conversation import ConversationSummaryRead
+from app.schemas.note import NoteRead
+
 
 class CardBase(BaseModel):
     """作成と出力で共通する項目。
@@ -128,6 +131,21 @@ class CardRead(CardBase):
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
 
+    # 最後に会った日（会話記録の met_at の最大値）。
+    #
+    # cards の列ではなく、conversations から計算する値。
+    # そのためモデル（Card）からは変換できず、route が組み立てて入れる。
+    #
+    # 既定値を付けていない理由:
+    #   null になりうる（会話記録が 1 件も無い名刺）が、項目そのものは
+    #   必ず返す。既定値を付けると OpenAPI の required から外れ、
+    #   生成される型が last_met_at?: string | null になってしまう
+    #   （CARD-57 と同じ理由。docs/10-phase4-conversations.md 3.2）。
+    last_met_at: datetime | None = Field(
+        description="最後に会った日時（会話記録の最大の met_at）。会話記録が無ければ null",
+        examples=["2026-12-08T01:30:00Z"],
+    )
+
     # DB の image_key（ストレージ上のキー）を読み込むためだけの項目。
     # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
     # キーを外に出さない理由: 利用者が知る必要がなく、ストレージの中の配置を見せないため
@@ -156,6 +174,47 @@ class CardRead(CardBase):
         if self.image_key is None:
             return None
         return f"/cards/{self.id}/image"
+
+
+class CardDetailRead(CardRead):
+    """GET /cards/{id} が返す形。名刺に会話記録を加えたもの。
+
+    一覧（GET /cards）と分けている理由:
+        一覧に会話記録を含めると、名刺 1 件につき会話記録の配列が付き、
+        人数が増えるほど応答が重くなる（仕様書 cards.md CARD-53）。
+        一覧で要るのは「誰がいるか」で、会話の中身は詳細を開いてから。
+
+    ConversationSummaryRead を使う理由:
+        文字起こし（transcript）を含まない形。詳細はいちばんよく開く画面なので、
+        ここに全文を載せると開くたびに数 MB を転送することになる。
+        全文は GET /conversations/{id} で取得する
+        （docs/10-phase4-conversations.md 3.1）。
+
+    並び順:
+        met_at の降順（同じ値のときは id の降順）。
+        モデルの Card.conversations に order_by を書いてあるので、
+        ここでは並べ替えを指定していない。
+    """
+
+    # 既定値を付けていない理由:
+    #   default_factory=list を付けると、Pydantic はこの項目を
+    #   「省略できる」と判断し、OpenAPI の required から外れる。
+    #   すると生成される型が conversations?: ... になり、
+    #   フロントは card.conversations?.map(...) と書く必要が出てくる。
+    #   「0 件でも空の配列を返す」(CARD-57)は、その分岐を書かせないための
+    #   決まりなので、required のままにする。
+    #   この形を組み立てるのは route だけで、selectinload で読み込み済みの
+    #   Card から変換するため、値が欠けることはない。
+    conversations: list[ConversationSummaryRead] = Field(
+        description="この名刺の会話記録（会った日時の降順）。文字起こしは含まない",
+    )
+
+    # メモ（#15）。会話記録と同じ理由で既定値を付けない（0 件でも空の配列を返す）。
+    # メモは人が手で書くもので 1 件が短いため、本文をそのまま含めている
+    # （機械が生成する transcript とは性質が違う。NOTE-18）
+    notes: list[NoteRead] = Field(
+        description="この名刺のメモ（登録の新しい順）",
+    )
 
 
 class CardUpdate(BaseModel):

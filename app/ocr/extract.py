@@ -1,6 +1,6 @@
 """読み取った行から、名刺の項目をルールで抜き出す。仕様は docs/specs/card-ocr.md §5。
 
-ルールにしている理由（docs/12-card-ocr.md §5）:
+ルールにしている理由（docs/15-card-ocr.md §5）:
     名刺は個人情報なので、外部の LLM には送らない。結果は下書きで、ユーザーが
     確認・修正する前提なので、完璧でなくても手入力の手間を減らせれば役に立つ。
 
@@ -169,7 +169,7 @@ def extract_card_fields(lines: list[OcrLine]) -> CardOcrDraft:
 def _normalize(lines: list[OcrLine]) -> list[_Line]:
     """上から順に並べ、NFKC で正規化し、空の行を捨てる（OCR-15）。
 
-    NFKC について（docs/12-card-ocr.md §5.1）:
+    NFKC について（docs/15-card-ocr.md §5.1）:
         全角の英数字・記号（"０３－１２３４"、"ｔａｒｏ＠"）や "㈱" を、
         標準の形（"03-1234"、"taro@"、"(株)"）にそろえる。
         以後の正規表現や語のリストは、半角の形だけを考えればよくなる。
@@ -227,7 +227,7 @@ def _label_before(text: str) -> str:
 def _to_e164(candidate: str) -> str | None:
     """日本の電話番号として正しければ E.164 にする。正しくなければ None。
 
-    phonenumbers について（docs/12-card-ocr.md §5.2）:
+    phonenumbers について（docs/15-card-ocr.md §5.2）:
         "03-1234-5678" や "+81-3-1234-5678" のような書き方の揺れを解釈し、
         局番や桁数がその国の番号として正しいかも確かめる。
         郵便番号や日付の数字を、電話番号と取り違えにくくなる。
@@ -290,7 +290,7 @@ def _find_department_and_title(lines: list[_Line], used: set[int]) -> tuple[str 
 def _find_name(lines: list[_Line], used: set[int]) -> str | None:
     """残った行のうち、文字がいちばん大きい行を氏名とする。
 
-    名刺では氏名をいちばん大きく印刷する慣習があるため（docs/12-card-ocr.md §5）。
+    名刺では氏名をいちばん大きく印刷する慣習があるため（docs/15-card-ocr.md §5）。
     数字・メール・URL・郵便番号・住所（都道府県名で始まる行）は氏名ではないので除く。
     同じ高さなら上にある行を選ぶ（lines は上から順なので、最初に見つかったものを残す）。
     """

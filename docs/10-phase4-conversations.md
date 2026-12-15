@@ -6,11 +6,11 @@
 |---|---|---|
 | #11 | `conversations` テーブルを追加する | 完了 |
 | #12 | 名刺に会話記録を追加・取得できるようにする | 完了 |
-| #13 | 名刺の詳細に会話記録を含めて返す | 未着手 |
-| #14 | 名刺一覧に「最後に会った日」を含めて、その順に並べる | 未着手 |
-| #15 | 名刺にメモを追加・編集・削除できるようにする | 未着手 |
+| #13 | 名刺の詳細に会話記録を含めて返す | 完了 |
+| #14 | 名刺一覧に「最後に会った日」を含めて、その順に並べる | 完了 |
+| #15 | 名刺にメモを追加・編集・削除できるようにする | 完了 |
 
-仕様は [specs/conversations.md](./specs/conversations.md) にあります。このドキュメントには「なぜそうしたか」を書きます。
+仕様は [specs/conversations.md](./specs/conversations.md) と [specs/notes.md](./specs/notes.md) にあります。このドキュメントには「なぜそうしたか」を書きます。
 
 ---
 
@@ -438,6 +438,546 @@ DELETE 2 回目                        → 404
 - **mypy の推論は狭いことがある。** `dict` は不変なので、求められる型を注釈で宣言する。
 - **上限のない列を一覧に載せると、一覧の応答に上限が無くなる。** 列の型の判断と、どこで返すかの判断は別（2.8）。
 
-### 次（Issue #13）
+## Issue #13: 名刺の詳細に会話記録を含めて返す
 
-`GET /cards/{id}` の応答に会話記録を含めて返します。ここで #11 の `Card.conversations` が活きますが、**N+1 問題**（名刺 1 件ごとに会話記録を引く問い合わせが増える）を避けるための読み込み方（`selectinload` など）を考える必要があります。
+`GET /cards/{id}` の応答に会話記録を含めました。あわせて、#12 のセルフレビューで未解決にしていた「一覧の応答が 3 MB になる」問題も解決しています。
+
+### 触ったファイル
+
+| ファイル | 変更 |
+|---|---|
+| `app/schemas/conversation.py` | `ConversationSummaryRead`（文字起こしなし）を追加し、`ConversationRead` がそれを継承する形にした |
+| `app/schemas/card.py` | `CardDetailRead`（`CardRead` + `conversations`）を追加 |
+| `app/crud/card.py` | 詳細用の取得関数を追加（`selectinload`）。#15 でメモも読むようになり `get_card_detail()` に改名した |
+| `app/api/routes/cards.py` | `GET /cards/{id}` が `CardDetailRead` を返すようにした |
+| `app/api/routes/conversations.py` | 一覧を軽い形に変え、`GET /conversations/{id}` を追加 |
+| `tests/test_card_detail.py` | 新規。10 本 |
+| `tests/test_conversations_api.py` | 出力の形の変更に合わせて修正し、1 件取得のテストを追加 |
+
+### 3.1 出力を 2 つの形に分けた
+
+#12 のセルフレビューで見つけた「一覧が文字起こしを全件含む」問題への対応です。実測で **5 万文字 × 20 件 = 約 3.0 MB** でした。
+
+```
+ConversationSummaryRead   文字起こしなし   一覧、名刺の詳細
+ConversationRead          文字起こしあり   1 件取得、追加、編集
+```
+
+継承の向きが要点です。**軽い形を基本にして、全文つきがそれを継承**します。
+
+```python
+class ConversationSummaryRead(BaseModel):
+    ...                      # transcript 以外の全項目
+
+class ConversationRead(ConversationSummaryRead):
+    transcript: str | None   # 1 項目足す
+```
+
+逆向き（全部入りから 1 項目減らす）はできません。Pydantic や dataclass の継承は**項目を足す方向にしか働かない**ので、「減らした形」が必要なら、少ない方を親にします。
+
+全文を見るための `GET /conversations/{id}` を足しました。これで「一覧は軽く、全文は押したときだけ」という形になります。
+
+### 3.2 一覧と詳細で形を分ける
+
+`GET /cards`（一覧）と `GET /cards/{id}`（詳細）で返す形を分けました。
+
+| エンドポイント | 形 | 会話記録 |
+|---|---|---|
+| `GET /cards` | `CardRead` | 含まない |
+| `GET /cards/{id}` | `CardDetailRead` | 含む（文字起こしなし） |
+
+一覧に会話記録を含めると、**名刺 1 件につき会話記録の配列が付きます**。50 人の名刺を一覧すれば 50 人分の会話記録が応答に入ります。一覧で知りたいのは「誰がいるか」で、話した内容は詳細を開いてからです。
+
+`CardDetailRead` が `CardRead` を継承しているので、名刺側の項目が増えたときに両方に書く必要はありません。
+
+会話記録が 0 件のときは、**項目を省略せず空の配列**を返します（`CARD-57`）。項目が無いときと空のときで形が変わると、フロントが「`conversations` が無い場合」の分岐を書かなければなりません。
+
+セルフレビューで、この決まりが**型の上では守られていない**ことに気づきました。最初は `default_factory=list` を付けていたのですが、既定値のある項目を Pydantic は「省略できる」と判断し、**OpenAPI の `required` から外れます**。
+
+```
+required: ['name', 'id', 'created_at', 'updated_at', 'image_url']   ← conversations が無い
+```
+
+サーバーは必ず配列を返すのに、生成される型は `conversations?: ConversationSummaryRead[]` になり、フロントは `card.conversations?.map(...)` と書く必要が出てきます。**分岐を書かせないための決まりが、分岐を生む**ことになっていました。
+
+既定値を外して `required` に入るようにしました。この形を組み立てるのは route だけで、`selectinload` で読み込み済みの `Card` から変換するため、値が欠けることはありません。
+
+```
+required: ['name', 'id', 'created_at', 'updated_at', 'conversations', 'image_url']
+```
+
+**引き出せること**は、「サーバーの挙動が正しくても、型に出ていなければ利用者には守られていないのと同じ」ということです。
+
+### 3.3 `selectinload` ─ N+1 問題
+
+何も指定しないと、`card.conversations` に触れた瞬間に SQLAlchemy が別の `SELECT` を発行します（**遅延読み込み**）。
+
+```python
+stmt = select(Card).options(selectinload(Card.conversations)).where(...)
+```
+
+`selectinload` を付けると、名刺を取ったあとに「その名刺に属する会話記録」をまとめて 1 回で取ります。
+
+```sql
+SELECT * FROM cards WHERE id = :id AND owner_id = :owner_id
+SELECT * FROM conversations WHERE card_id IN (:id) ORDER BY met_at DESC, id DESC
+```
+
+#### `joinedload` を選ばなかった理由
+
+`joinedload` は `JOIN` で 1 回にまとめる方式です。1 対多では**名刺の列が会話記録の件数ぶん繰り返されて**返ります（名刺 1 件 × 会話記録 100 件 = 100 行、名刺の内容が 100 回）。件数が増えるほど無駄が増えるので、**件数が読めない 1 対多では `selectinload`**、1 対 1 や多対 1（名刺 → 持ち主など）では `joinedload` が向きます。
+
+#### `get_card` と分けた理由
+
+編集・削除は会話記録を使わないので、読み込む必要がありません。常に読み込む作りにすると、使わない問い合わせが毎回 1 回増えます。
+
+### 3.4 N+1 のテストが「通ってしまった」話
+
+ここが今回いちばんの学びでした。Issue の完了条件は次のとおりです。
+
+> `selectinload` で読み込み、会話の件数が増えても発行される SQL の数が増えない（N+1 にならない）ことをテストで確認する。
+
+そこで、SQLAlchemy の `before_cursor_execute` イベントで `SELECT` を数え、「会話記録 1 件のとき」と「10 件のとき」で数が同じことを確かめるテストを書きました。通りました。
+
+**念のため `selectinload` を外して実行したら、やはり通りました。**
+
+理由を考えると当然でした。**1 枚の名刺では、遅延読み込みでも会話記録の `SELECT` は 1 回だけ**です。件数ぶん走るのは「複数の名刺について会話記録を読む」場合です。つまり、
+
+```
+名刺 1 枚 + selectinload … SELECT 2 回
+名刺 1 枚 + 遅延読み込み … SELECT 2 回（タイミングが違うだけ）
+```
+
+完了条件の文面は満たしているのに、**`selectinload` が効いているかは何も確かめていませんでした**。
+
+#### 書き直したテスト
+
+crud から返ってきたオブジェクトに触れたときに、**SQL が 1 本も出ないこと**を確かめる形にしました。
+
+```python
+card = crud_card.get_card_detail(db_session, card_id, owner_id=...)
+
+with count_selects() as statements:
+    loaded = list(card.conversations)
+
+assert statements == []      # selectinload を外すとここで SELECT が走る
+```
+
+`selectinload` を外して実行し、**今度は落ちること**を確認しました。
+
+```
+AssertionError: 会話記録に触れたときに SELECT が走った:
+['SELECT conversations.id, ... FROM conversations WHERE %(param_1)s::INTEGER = conversations.card_id ...']
+```
+
+件数を比べるテストも、限界を docstring に書いたうえで残しています（完了条件そのものの確認になるため）。
+
+#### これが効いていないと何が起きるか
+
+1 枚なら動きますが、**「複数の名刺について会話記録を読む」処理を書いた瞬間に N+1 になります**（#14 の「最後に会った日」順がまさにそれです）。また、セッションを閉じたあとに触ると `DetachedInstanceError` で失敗します。
+
+**引き出せること**は、「完了条件の文面を満たすテストと、意図を守るテストは別」ということです。Issue #9 で「わざと壊して落ちるか見る」を学びましたが、今回はそれを実際にやって助かりました。
+
+### 3.5 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（40 ファイル） |
+| `uv run pytest` | 229 件成功（今回追加は 15 件） |
+| `uv run alembic check` | 新しい差分なし（DB の構造は変えていない） |
+
+サーバーを起動し、会話記録 3 件（met_at がばらばら）の名刺で確認しました。
+
+```
+GET /cards/{id}        → conversations: 3 件、並びは 12/15, 12/08, 12/01（met_at の降順）
+                          項目: audio_url, card_id, created_at, event_name, id,
+                                met_at, summary, updated_at
+                          transcript を含む: False
+GET /cards             → conversations を含む: False
+GET /conversations/{id} → transcript: "全文 2026-12-15 を …"（全文が返る）
+会話記録 0 件の名刺     → conversations: []
+GET /conversations/999999 → 404 ／ 未ログイン → 401
+```
+
+### 3.6 この Issue で学んだこと
+
+- **「減らした形」が必要なら、少ない方を親にする。** 継承は項目を足す方向にしか働かない。
+- **一覧と詳細で返す形を分ける。** 一覧で知りたいのは「誰がいるか」だけ。
+- **0 件は項目を省略せず空の配列。** 形が変わるとフロントに分岐が増える。既定値を付けると OpenAPI の `required` から外れ、型の上では「省略できる」ことになってしまう。
+- **1 対多は `selectinload`、1 対 1 や多対 1 は `joinedload`。** `JOIN` は親の列を子の件数ぶん繰り返す。
+- **必要なときだけ読み込む。** 編集・削除は会話記録を使わないので、取得を分ける。
+- **完了条件を満たすテストと、意図を守るテストは別。** 件数を比べるだけでは `selectinload` の有無が分からなかった。
+- **わざと壊して落ちるか見る。** 今回はそれで、テストが何も守っていないことに気づけた。
+
+## Issue #14: 名刺一覧に「最後に会った日」を含めて、その順に並べる
+
+フロントの名刺一覧は「最後に会った日」の順で表示しています。それを API から返せるようにしました。**#13 で予告した「本物の N+1」が現れる回**です。
+
+### 触ったファイル
+
+| ファイル | 変更 |
+|---|---|
+| `app/models/card.py` | `last_met_at` を `query_expression()` で宣言 |
+| `app/crud/card.py` | `_last_met_at_expression()` を追加し、取得の 3 関数に `with_expression` を付けた。並び順を変更 |
+| `app/schemas/card.py` | `CardRead` に `last_met_at` を追加 |
+| `tests/test_cards_last_met.py` | 新規。12 本 |
+| `tests/test_card_detail.py` | SQL の数え方を直した（下記 4.5） |
+
+### 4.1 集計を DB に任せる ─ 相関副問い合わせ
+
+「最後に会った日」は、その名刺の会話記録の `met_at` の最大値です。Python で書くなら `max(c.met_at for c in card.conversations)` ですが、**それをやると名刺の件数ぶん問い合わせが増えます**（50 件の一覧で 51 回）。これが本物の N+1 です。
+
+集計は DB に計算させます。
+
+```python
+select(func.max(Conversation.met_at))
+    .where(Conversation.card_id == Card.id)   # 外側の Card を参照する
+    .scalar_subquery()
+```
+
+```sql
+SELECT cards.*, (SELECT max(conversations.met_at)
+                 FROM conversations
+                 WHERE conversations.card_id = cards.id) AS last_met_at
+FROM cards WHERE cards.owner_id = :owner_id
+ORDER BY last_met_at DESC NULLS LAST, cards.created_at DESC, cards.id DESC
+LIMIT 50
+```
+
+`scalar_subquery()` は「1 行 1 列だけを返す問い合わせ」を**列と同じように使える形**にするものです。外側の `cards.id` を参照しているので名刺ごとに評価されます（**相関副問い合わせ**）。名刺が 1 件でも 100 件でも、発行される SQL は **1 本**です。
+
+`GROUP BY` で書く方法（`LEFT JOIN conversations` して `GROUP BY cards.*`）もありますが、名刺の全列を `GROUP BY` に並べる必要があり、列が増えるたびに書き換えることになります。相関副問い合わせの方が、やりたいこと（名刺ごとに 1 つの値を求める）がそのまま読めます。
+
+#### 「SQL は 1 本」は「費用が一定」ではない
+
+セルフレビューで、この説明が足りないことに気づきました。発行される SQL が 1 本であることと、仕事量が増えないことは別です。実際の実行計画を見ました（名刺 200 件・`LIMIT 50`）。
+
+```
+Limit (actual rows=50 loops=1)
+  ->  Sort
+        Sort Key: ((SubPlan 1)) DESC NULLS LAST, cards.created_at DESC, cards.id DESC
+        ->  Seq Scan on cards  (actual rows=200 loops=1)
+              Filter: (owner_id = ...)
+              SubPlan 1
+                ->  Aggregate (actual rows=1 loops=200)   ← 200 回
+```
+
+`loops=200` が答えです。**並べ替えの基準に使っているので、ページに載る 50 件だけでなく、その人の名刺すべてについて評価されます**。並べてからでないと「上位 50 件」が決まらないためで、これは `ORDER BY` に計算値を使う限り避けられません。名刺が数千件になって遅くなったら、そのとき「列に保存しておく」方式に切り替えます。
+
+もう 1 つ、この計画で分かった良い知らせがあります。SQL の文面では副問い合わせが 2 回（`SELECT` の並びと `ORDER BY`）現れますが、**計画には `SubPlan 1` が 1 つだけ**です。PostgreSQL が同じものと認識して 1 回分にまとめています。「2 回書いてあるから 2 倍かかる」ことはないので、わざわざ書き方を変える必要はありません（後から読む人が「直した方がいい」と思わないよう、ここに残しておきます）。
+
+### 4.2 `query_expression` ─ 「列ではない項目」をモデルに置く
+
+最初は「名刺と集計値の組」を crud から返す形にしました。
+
+```python
+class CardWithLastMet(NamedTuple):
+    card: Card
+    last_met_at: datetime | None
+```
+
+これだと route 側で詰め替えが必要になります。
+
+```python
+CardRead.model_validate(row.card).model_copy(update={"last_met_at": row.last_met_at})
+```
+
+**これは動きませんでした。** `last_met_at` を必須の項目にしたので、`model_validate(card)` の時点で「項目が無い」と検証に失敗します。`model_copy` は検証の**あと**なので間に合いません。
+
+```
+ValidationError: 1 validation error for CardRead
+  Field required [type=missing, input_value=Card(id=6323, name='山田太郎', ...)]
+```
+
+書き直したのが SQLAlchemy の `query_expression` です。
+
+```python
+# モデル（列は作られない）
+last_met_at: Mapped[datetime | None] = query_expression()
+
+# crud（値を入れる）
+select(Card).options(with_expression(Card.last_met_at, _last_met_at_expression()))
+```
+
+これで `Card.last_met_at` が**普通の属性として読める**ようになり、route は `CardRead.model_validate(card)` のままで済みます。テーブルに列は作られないので、マイグレーションも要りません（`alembic check` で差分なしを確認）。
+
+#### 列にしなかった理由
+
+`cards` に `last_met_at` 列を持たせて、会話記録を足すたびに更新する方法もあります。読むのは速くなりますが、**同じ事実が 2 か所に存在します**。会話記録を削除したときに更新を忘れれば、そのまま食い違います。#11 で「会話記録に `owner_id` を持たせない」と判断したのと同じ考え方で、**計算できるものは計算する**を選びました。
+
+件数が増えて遅くなったら、そのとき初めて「保存しておく」方式を検討します。
+
+#### `query_expression` の注意点
+
+`with_expression` を付けずに取得すると、`last_met_at` は黙って `None` になります。つまり**付け忘れると「会ったことがない」と嘘をつきます**。
+
+そこで、名刺を返すすべての取得関数（`list_cards`・`get_card`・`get_card_detail`）に付け、モデルのコメントにもそのことを書きました。取得の入口が crud の 3 関数に限られているので、この約束は守りやすい形になっています。
+
+### 4.3 `NULLS LAST` ─ PostgreSQL は降順で NULL を先に置く
+
+会話記録が 1 件も無い名刺の `last_met_at` は `NULL` です。ここで PostgreSQL の挙動を知っておく必要があります。
+
+```
+ORDER BY last_met_at DESC            → NULL が先頭（NULLS FIRST が既定）
+ORDER BY last_met_at DESC NULLS LAST → NULL が最後
+```
+
+指定しないと、**まだ会話記録を入れていない名刺が一覧の先頭に並びます**。「最後に会った日の順」として意味をなしません。
+
+```python
+last_met_at.desc().nullslast()
+```
+
+並び順は 4 段です。
+
+| 順 | 基準 | 役割 |
+|---|---|---|
+| 1 | `last_met_at` の降順 | 最近会った人を上に |
+| 2 | `NULLS LAST` | 会話記録が無い名刺を後ろに |
+| 3 | `created_at` の降順 | 同じ日に会った名刺・会話記録が無い名刺の中での順番 |
+| 4 | `id` の降順 | それでも同値のときの決着（Issue #7 と同じ） |
+
+### 4.4 `last_met_at` を `CardRead` に入れた影響
+
+`CardRead` に必須の項目を足したので、**同じ形を返すすべてのエンドポイント**（登録・一覧・取得・編集・画像）が値を返す必要が出ました。最初に実装したときは 55 件のテストが落ちました。
+
+対応として、取得の 3 関数すべてに `with_expression` を付けました。これで追加の問い合わせはゼロです。
+
+- 一覧・詳細 … 元々の SELECT に副問い合わせが乗る
+- 編集・画像 … 持ち主の確認で呼ぶ `get_card` に乗る
+- 登録 … 直後なので値は常に `null`（`get_card` を通らないが、INSERT 後のオブジェクトでは `None`）
+
+**一覧と詳細で項目を揃えた**のは、フロントが同じ「名刺」の型を使えるようにするためです（`CARD-61`）。片方に無いと、編集の応答を一覧の状態に反映するときに型が合いません。
+
+### 4.5 #13 のテストを直した
+
+`selectinload` の確認で「`conversations` という語を含む SELECT が 1 本」を数えていたテストが落ちました。
+
+名刺を取る SELECT 自体が `conversations` への副問い合わせを含むようになったためです（語で数えると 2 本になる）。数えたいのは「**会話記録の行を読み込む SELECT**」なので、`SELECT conversations.` で始まる文に絞りました。
+
+**テストが実装の都合に依存していた**例です。文字列で SQL を見るテストは、こういう形で壊れます。壊れたときに「何を数えたかったのか」に戻れるよう、理由をコメントに残しました。
+
+### 4.6 N+1 のテストを、今度は本当に確かめた
+
+#13 では、テストが `selectinload` の有無を検出できていませんでした。今回は**素朴な実装に差し替えて落ちるか**を先に確かめました。
+
+差し替えた実装（名刺ごとに集計の問い合わせを発行する形）:
+
+```python
+cards = list(db.scalars(stmt).all())
+for card in cards:
+    card.last_met_at = db.scalar(
+        select(func.max(Conversation.met_at)).where(Conversation.card_id == card.id)
+    )
+```
+
+結果は期待どおりでした。
+
+```
+AssertionError: 名刺の件数で SELECT の数が変わっている（1 件: 3、10 件: 12）。
+```
+
+名刺 10 件で 9 本増えています。これが N+1 です。#13 のテストと違って、**今回は「名刺の件数」を変えている**ので、件数ぶん増える実装なら必ず落ちます。
+
+### 4.7 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（40 ファイル） |
+| `uv run pytest` | 241 件成功（今回追加は 12 件） |
+| `uv run alembic check` | 新しい差分なし（列を作っていないため） |
+
+サーバーを起動し、「1 か月前に会った人」「昨日会った人」「会話記録なし」の 3 枚で確認しました。
+
+```
+GET /cards?limit=2           → ['昨日会った人', '1か月前に会った人']
+GET /cards?limit=2&offset=2  → ['会話記録なし']        会話記録が無い名刺は後ろ
+GET /cards/{id}（詳細）      → last_met_at: 2026-12-09T01:00:00Z / conversations: 2 件
+POST /cards（登録直後）      → last_met_at: null
+PATCH /cards/{id}            → last_met_at: 2026-12-09T01:00:00Z
+GET /cards?q=会った          → [('昨日会った人', '2026-12-09T01:00:00Z'),
+                                 ('1か月前に会った人', '2026-11-10T01:00:00Z')]
+```
+
+### 4.8 この Issue で学んだこと
+
+- **集計は DB に任せる。** Python 側で `max` を取ると、名刺の件数ぶん問い合わせが増える（本物の N+1）。
+- **相関副問い合わせは「名刺ごとに 1 つの値」を 1 本の SQL で求められる。** `GROUP BY` だと名刺の全列を並べることになる。
+- **「SQL は 1 本」と「費用が一定」は別。** 並べ替えに使う計算値は、ページに載らない行も含めて全件で評価される（実行計画の `loops` で確かめられる）。
+- **`query_expression` は「列ではないがモデルで読みたい項目」に使える。** マイグレーションは要らないが、`with_expression` の付け忘れが静かな嘘になる。
+- **計算できるものは列にしない。** 保存すると同じ事実が 2 か所になり、更新を忘れたときに食い違う。
+- **PostgreSQL は降順で NULL を先に置く。** `NULLS LAST` を書かないと、会ったことのない人が先頭に並ぶ。
+- **`model_copy(update=...)` は検証のあと。** 必須の項目を後から足すことはできない。
+- **SQL を文字列で見るテストは、実装の都合で壊れる。** 何を数えたかったのかをコメントに残しておく。
+- **素朴な実装に差し替えて、テストが落ちるかを先に確かめる。** #13 の反省をそのまま実行した。
+
+## Issue #15: 名刺にメモを追加・編集・削除できるようにする
+
+録音とは別に、気づいたことを手で書いて残せるようにしました。Phase 4 の最後の Issue です。
+
+### 作ったファイル
+
+| ファイル | 役割 |
+|---|---|
+| `app/models/note.py` | `Note` モデル（新規） |
+| `alembic/versions/..._create_notes_table.py` | マイグレーション（自動生成） |
+| `app/schemas/note.py` | `NoteCreate` / `NoteUpdate` / `NoteRead`（新規） |
+| `app/crud/note.py` | DB 操作 4 つ（新規） |
+| `app/api/routes/notes.py` | 3 本のエンドポイント（新規） |
+| `app/schemas/card.py` | `CardDetailRead` に `notes` を追加 |
+| `app/crud/card.py` | 詳細の取得でメモも読み込み、`get_card_detail()` に改名 |
+| `tests/test_notes_api.py` | 新規。28 本 |
+| `tests/test_card_detail.py` | メモの読み込みのテストを追加（2 本） |
+| `docs/specs/notes.md` | 仕様書（新規） |
+
+**会話記録（#11・#12）の形をほぼそのまま写しました。** 判断がすでに済んでいる部分（パスの形、持ち主の確認、404 の方針、`StaleDataError` の扱い）は同じにし、違う部分だけを考えました。
+
+### 5.1 メモを名刺に付けた理由（Issue で保留だった判断）
+
+Issue には「メモを名刺に付けるか会話記録に付けるかは、実装時に決めて PR に書く」とありました。**名刺に付ける**ことにしました。
+
+理由は 2 つです。
+
+**1. 会った場面にひもづかないメモがある。** 「◯◯さんの紹介」「来月また連絡する」は、どの会話に書くか決められません。会話記録の項目にすると、メモを書くために「どの会話か」を選ばせることになります。
+
+**2. 更新する主体が違う。** メモは人が書きます。会話記録の `transcript` / `summary` は Phase 5 以降に機械（ワーカー）が埋めます。**同じ行に置くと、片方の処理がもう片方を壊す余地ができます**（要約の更新がメモを上書きする、など）。
+
+将来「この会話についてのメモ」が欲しくなったら、`notes` に `conversation_id`（NULL 可）を足せば、名刺に付いたメモと会話に付いたメモを両立できます。**今の形は、その拡張を閉ざしていません**。
+
+### 5.2 `body` の上限 ─ 「API は DB と揃える」の例外
+
+これまで「API の文字数の上限は DB の列と揃える」（`CARD-02`）を守ってきましたが、メモでは**揃えませんでした**。
+
+| | 値 |
+|---|---|
+| DB の列 | `text`（上限なし） |
+| API の上限 | 10,000 文字 |
+
+`CARD-02` の目的は、**API は通るのに INSERT で落ちて、原因の分からない 500 になるのを防ぐこと**です。API の方が**厳しい側**にあるぶんには、その問題は起きません。
+
+API 側に上限を設けた理由は 2 つです。
+
+1. **名刺の詳細にメモを含める**ので、1 件が大きいと応答が大きくなる（会話記録の `transcript` で起きた問題。3.1）
+2. 手で書くメモが 10,000 文字（およそ 5 ページ）を超えるのは、**貼り付けの事故**を疑う方が自然
+
+「規則をそのまま適用するのではなく、規則の目的に照らして判断する」例になりました。仕様書 `NOTE-02` にも両方の値を書いています。
+
+### 5.3 メモは本文をそのまま詳細に含める
+
+会話記録では `transcript` を一覧・詳細から外しました（3.1）。メモは**本文をそのまま含めます**。
+
+| | 書く主体 | 1 件の大きさ | 詳細に含めるか |
+|---|---|---|---|
+| `transcript` | 機械（文字起こし） | 数万文字 | 含めない |
+| メモの `body` | 人 | 数十〜数百文字 | 含める |
+
+人が手で書くものは短く、**名刺を開いたときにすぐ読みたいもの**です。「全文を見る」を押させる意味がありません。上限（10,000 文字）があるので、応答の大きさにも上限があります。
+
+**同じ「長いテキスト」でも、書く主体と読む場面で扱いが変わる**という整理です。
+
+### 5.4 並び順は `created_at` の降順
+
+会話記録は `met_at`（会った日時）の降順でしたが、メモには会った日時がありません。**登録の新しい順**にしました。
+
+```python
+order_by="desc(Note.created_at), desc(Note.id)"
+```
+
+ここでも `id` を 2 番目の基準に入れています（Issue #7 以来、毎回同じ理由です）。
+
+### 5.5 一覧のエンドポイントを作らなかった
+
+Issue の完了条件は「`POST /cards/{id}/notes`、`PATCH /notes/{id}`、`DELETE /notes/{id}`」の 3 本で、**メモだけを取る `GET` はありません**。メモは名刺の詳細に含めて返すので、それだけを取る画面が無いためです。
+
+仕様書 `NOTE-11` に「作らない」と明記しました。**「まだ無い」と「作らないと決めた」は別**で、書いておかないと次に読む人が「忘れている」と判断して足してしまいます。
+
+### 5.6 `get_card_with_conversations` を `get_card_detail` に改名した
+
+#13 で作った関数が、メモも読み込むようになりました。名前が実態と合わなくなったので改名しました。
+
+**名前に「何を読むか」を列挙すると、増えるたびに改名が必要になります**（次は `get_card_with_conversations_and_notes_and_tags`…）。「詳細に必要なものを読む」という役割の名前にしておけば、中身が増えても名前は変わりません。
+
+### 5.7 メモの `selectinload` も「壊して」確かめた
+
+#13 で学んだとおり、`selectinload` の付け忘れは「1 枚の名刺では検出できない」ので、**crud から返った `Card` の `notes` に触れて SQL が出ないこと**を見るテストを書きました。
+
+書いたあと、`selectinload(Card.notes)` を外して実行しました。
+
+```
+AssertionError: メモに触れたときに SELECT が走った:
+['SELECT notes.id, notes.card_id, notes.body, ... FROM notes WHERE %(param_1)s::INTEGER = notes.card_id ...']
+```
+
+落ちることを確認してから戻しました。もう 3 回目なので、**テストを書いたら壊してみる**のが習慣になってきました。
+
+### 5.8 動作確認の結果
+
+| 確認 | 結果 |
+|---|---|
+| `uv run ruff check .` / `format --check` | 成功 |
+| `uv run mypy app` | 成功（44 ファイル） |
+| `uv run pytest` | 271 件成功（今回追加は 30 件） |
+| `uv run alembic check` | 新しい差分なし（モデルとマイグレーションが一致） |
+
+マイグレーション適用後の実物も確認しました。
+
+```
+Indexes:
+    "pk_notes" PRIMARY KEY, btree (id)
+    "ix_notes_card_id" btree (card_id)
+Foreign-key constraints:
+    "fk_notes_card_id_cards" FOREIGN KEY (card_id) REFERENCES cards(id) ON DELETE CASCADE
+```
+
+サーバーを起動し、ユーザー 2 人・名刺 1 枚・メモ 2 件で確認しました。
+
+```
+POST   メモ（前後に空白）     → 201  空白が除去されて保存される
+GET    /cards/{id}            → notes: ['◯◯さんの紹介', '来月の展示会で再会予定']（登録の新しい順）
+                                 項目: body, card_id, created_at, id, updated_at
+GET    /cards                 → notes を含む: False
+PATCH  本文の更新             → 200
+PATCH  body=null              → 422  メモの本文は空にできません
+POST   空白だけ               → 422  String should have at least 1 character
+POST   存在しない名刺         → 404  名刺が見つかりません (id=999999)
+他人が PATCH                  → 404  メモが見つかりません (id=61)
+未ログインで POST             → 401  Not authenticated
+DELETE メモ                   → 204（本文なし）／ 2 回目 → 404
+名刺は残っている              → 200
+```
+
+### 5.9 この Issue で学んだこと
+
+- **「どこに付けるか」は、ひもづく対象と更新する主体で決める。** 会った場面にひもづかないメモがあり、人と機械が書く項目を同じ行に置かない。
+- **拡張を閉ざさない形を選ぶ。** 後から `conversation_id`（NULL 可）を足せば、会話に付くメモも扱える。
+- **規則は目的に照らして適用する。** 「API の上限は DB と揃える」の目的は 500 を防ぐこと。厳しい側にずらすのは目的に反しない。
+- **同じ「長いテキスト」でも扱いが違う。** 機械が生成する文字起こしは外に出し、人が書く短いメモは含める。
+- **名前に「何を読むか」を列挙しない。** `get_card_with_conversations` は増えるたびに改名が必要になる。
+- **「作らないと決めた」ことを書き残す。** 書かないと、次の人が「忘れている」と判断して足す。
+- **テストを書いたら壊してみる。** 3 回目。習慣になってきた。
+
+---
+
+## Phase 4 の完了
+
+Issue #11〜#15 がすべて終わり、名刺に会話記録とメモをひもづけられるようになりました。
+
+| Issue | 内容 |
+|---|---|
+| #11 | `conversations` テーブル（1 対多、`ON DELETE CASCADE`） |
+| #12 | 会話記録の API 4 本 |
+| #13 | 名刺の詳細に会話記録を含める（`selectinload`） |
+| #14 | 「最後に会った日」と、その順の並べ替え（相関副問い合わせ） |
+| #15 | メモの API 3 本 |
+
+Phase 4 を通して繰り返し出てきたのは、次の 3 つでした。
+
+1. **同じ事実を 2 か所に書かない。** 持ち主は名刺だけが持ち、「最後に会った日」は計算する。
+2. **一覧と詳細で返すものを分ける。** 一覧で要るのは「誰がいるか」だけ。
+3. **問い合わせの回数を意識する。** `selectinload`、相関副問い合わせ、そして「テストが本当にそれを守っているか」。
+
+3 つめについては、**書いたテストが何も守っていなかったことに 2 回気づきました**（#13 の N+1、#14 の説明の不正確さ）。確かめる手段（`EXPLAIN`、`before_cursor_execute` での SQL の数え上げ、わざと壊す）を一通り手に入れたのが、この Phase のいちばんの収穫だと思います。
+
+次は Phase 5（アップロードと非同期処理）または Phase 6（AI 処理）です。ストレージ（#18）・ジョブキュー（#21）・名刺画像（#19）は別のメンバーが実装済みなので、録音のアップロード（#20）から先に進むことになります。

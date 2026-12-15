@@ -2,9 +2,15 @@
 
 名刺（app/schemas/card.py）と同じ考え方で、用途ごとにクラスを分ける。
 
-    ConversationCreate  追加時の入力。card_id は URL から決まるので受け取らない
-    ConversationUpdate  編集時の入力。全項目を省略可にする
-    ConversationRead    出力。DB が生成した id・card_id・日時を含む
+    ConversationCreate       追加時の入力。card_id は URL から決まるので受け取らない
+    ConversationUpdate       編集時の入力。全項目を省略可にする
+    ConversationSummaryRead  一覧・名刺の詳細の出力。文字起こしを含まない
+    ConversationRead         1 件取得・追加・編集の出力。文字起こしを含む
+
+録音（audio_key）を入力に含めない理由:
+    書き込めるのはアップロードの API（POST /conversations/{id}/audio）だけ。
+    入力で指定できると、保存していない音声のキーを書けてしまい、
+    「録音があることになっているのに取れない」状態を作れる（AUD-04）。
 
 card_id を入力に含めない理由:
     追加は POST /cards/{card_id}/conversations で、どの名刺に付けるかは
@@ -15,7 +21,14 @@ card_id を入力に含めない理由:
 
 from datetime import datetime
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+)
 
 
 class ConversationBase(BaseModel):
@@ -42,11 +55,6 @@ class ConversationBase(BaseModel):
         max_length=255,
         description="イベント名（名刺交換の場を思い出す手がかり）",
         examples=["◯◯展示会"],
-    )
-    audio_url: str | None = Field(
-        default=None,
-        max_length=1024,
-        description="録音の場所（オブジェクトストレージ上のキー）",
     )
     transcript: str | None = Field(
         default=None,
@@ -87,7 +95,6 @@ class ConversationUpdate(BaseModel):
         examples=["2026-12-08T10:30:00+09:00"],
     )
     event_name: str | None = Field(default=None, max_length=255, examples=["◯◯展示会"])
-    audio_url: str | None = Field(default=None, max_length=1024)
     transcript: str | None = Field(default=None)
     summary: str | None = Field(default=None)
 
@@ -100,19 +107,75 @@ class ConversationUpdate(BaseModel):
         return value
 
 
-class ConversationRead(ConversationBase):
-    """API が返す会話記録の形。
+class ConversationSummaryRead(BaseModel):
+    """一覧や名刺の詳細で返す、文字起こしを含まない形。
+
+    transcript を含めない理由:
+        transcript は上限のない text 列で、1 時間の会話なら数万文字になる。
+        一覧に含めると、応答の大きさに上限が無くなる。
+
+        実測では、5 万文字の文字起こしを持つ会話記録 20 件の一覧が
+        約 3.0 MB になった。一覧で読むのは要約（summary）なので、
+        全文はここに載せず、1 件取得（GET /conversations/{id}）で返す。
+        詳細は docs/10-phase4-conversations.md 3.1。
 
     card_id を含める理由:
-        PATCH / DELETE は /conversations/{id} で呼ぶため、
-        クライアントは「この記録がどの名刺のものか」を知る必要がある。
+        編集・削除は /conversations/{id} で呼ぶため、クライアントは
+        「この記録がどの名刺のものか」を知る必要がある。
 
-    from_attributes=True で SQLAlchemy のモデルからそのまま変換できる。
+    ConversationBase を継承していない理由:
+        あちらは入力（ConversationCreate）用で transcript を含む。
+        「出力から 1 項目だけ減らす」書き方はできないため、
+        出力側は軽い形を基本にして、全文つきの形がそれを継承する
+        （下の ConversationRead）。
     """
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="会話記録の ID（DB が自動で採番する）", examples=[1])
     card_id: int = Field(description="ひもづく名刺の ID", examples=[1])
+    met_at: datetime = Field(description="会った日時")
+    event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
+    summary: str | None = Field(default=None, description="要約")
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+    # DB の audio_key（ストレージ上のキー）を読み込むためだけの項目。
+    # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
+    # キーを外に出さない理由: 利用者が知る必要がなく、
+    # ストレージの中の配置を見せないため（名刺画像と同じ。IMG-05）
+    audio_key: str | None = Field(default=None, exclude=True)
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description=(
+            "録音を取得する API の相対パス（GET /conversations/{id}/audio）。"
+            "録音が無ければ null。取得にはログインが必要（Authorization ヘッダーを付ける）"
+        ),
+        examples=["/conversations/1/audio"],
+    )
+    @property
+    def audio_url(self) -> str | None:
+        """録音を取得する URL を組み立てる（AUD-05）。
+
+        computed_field について:
+            「他の項目から計算して求める項目」を出力に加える Pydantic の仕組み。
+            入力としては受け取らず、出力と OpenAPI にだけ現れる。
+
+        相対パスにしている理由:
+            API のホスト名（ローカル・本番）はフロントが知っているので、
+            フロントが API のベース URL とつなげて使う。
+            サーバーが自分のホスト名を知らなくて済む（名刺画像と同じ）。
+        """
+        if self.audio_key is None:
+            return None
+        return f"/conversations/{self.id}/audio"
+
+
+class ConversationRead(ConversationSummaryRead):
+    """1 件取得・追加・編集で返す、文字起こしつきの形。
+
+    transcript を含むのはこの形だけ。全文が必要な画面
+    （「全文を見る」）でだけ取得されるようにする。
+    """
+
+    transcript: str | None = Field(default=None, description="文字起こしの全文")

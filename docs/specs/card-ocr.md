@@ -5,7 +5,7 @@
 | 対象 Issue | #24 名刺画像を OCR して項目を抽出する |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-08 |
-| 関連 | 学習ドキュメント [12-card-ocr.md](../12-card-ocr.md)（方式を選んだ理由）、[card-image.md](./card-image.md)（画像のアップロード）、[jobs.md](./jobs.md)（ジョブキュー）、[cards.md](./cards.md) |
+| 関連 | 学習ドキュメント [15-card-ocr.md](../15-card-ocr.md)（方式を選んだ理由）、[card-image.md](./card-image.md)（画像のアップロード）、[jobs.md](./jobs.md)（ジョブキュー）、[cards.md](./cards.md) |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。

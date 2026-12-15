@@ -45,7 +45,7 @@ class FakeEngine:
     """決まった行を返す OCR エンジン。読んだ画像を記録する。
 
     OcrEngine を継承していないが、read を持っているので OcrEngine として渡せる
-    （Protocol による構造的部分型。docs/12-card-ocr.md §4）。
+    （Protocol による構造的部分型。docs/15-card-ocr.md §4）。
     """
 
     def __init__(

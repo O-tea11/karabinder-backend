@@ -70,20 +70,39 @@ def test_add_conversation_with_met_at_only(auth_client: TestClient, card_id: int
 
 
 def test_add_conversation_with_all_fields(auth_client: TestClient, card_id: int) -> None:
-    """全項目を送ったときに、そのまま保存されて返ること。"""
+    """入力できる全項目を送ったときに、そのまま保存されて返ること。"""
     body = _add(
         auth_client,
         card_id,
         event_name="◯◯展示会",
-        audio_url="conversations/1/audio.m4a",
         transcript="本日はありがとうございました。……",
         summary="新しい在庫管理の仕組みを探している",
     )
 
     assert body["event_name"] == "◯◯展示会"
-    assert body["audio_url"] == "conversations/1/audio.m4a"
     assert body["transcript"] == "本日はありがとうございました。……"
     assert body["summary"] == "新しい在庫管理の仕組みを探している"
+
+
+def test_add_conversation_ignores_audio_in_body(auth_client: TestClient, card_id: int) -> None:
+    """本文に録音の場所を書いても無視されること（#20）。
+
+    録音のキーを書き込めるのはアップロードの API だけ（AUD-04）。
+    入力で指定できると、保存していない音声のキーを書けてしまい、
+    「録音があることになっているのに取れない」状態を作れる。
+    """
+    response = auth_client.post(
+        f"/cards/{card_id}/conversations",
+        json={
+            "met_at": MET_AT,
+            "audio_url": "/conversations/999/audio",
+            "audio_key": "conversations/999/audio",
+        },
+    )
+
+    assert response.status_code == 201
+    # 録音が無いので null のまま
+    assert response.json()["audio_url"] is None
 
 
 def test_add_conversation_without_met_at_returns_422(auth_client: TestClient, card_id: int) -> None:
@@ -174,6 +193,55 @@ def test_list_conversations_only_for_that_card(auth_client: TestClient, card_id:
     response = auth_client.get(f"/cards/{card_id}/conversations")
 
     assert [c["event_name"] for c in response.json()] == ["山田さんとの会話"]
+
+
+def test_list_conversations_omits_transcript(auth_client: TestClient, card_id: int) -> None:
+    """一覧に文字起こしが含まれないこと。
+
+    transcript は上限のない列なので、一覧に載せると応答の大きさに
+    上限が無くなる（5 万文字 × 20 件で約 3.0 MB）。
+    一覧で読むのは要約なので、全文は 1 件取得で返す。
+    """
+    _add(auth_client, card_id, transcript="あ" * 1000, summary="要約")
+
+    body = auth_client.get(f"/cards/{card_id}/conversations").json()
+
+    assert "transcript" not in body[0]
+    assert body[0]["summary"] == "要約"  # 要約は含まれる
+
+
+def test_get_conversation_returns_transcript(auth_client: TestClient, card_id: int) -> None:
+    """1 件取得では文字起こしの全文が返ること。"""
+    created = _add(
+        auth_client, card_id, transcript="本日はありがとうございました。", summary="要約"
+    )
+
+    response = auth_client.get(f"/conversations/{created['id']}")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["transcript"] == "本日はありがとうございました。"
+    assert body["id"] == created["id"]
+    assert body["card_id"] == card_id
+
+
+def test_get_missing_conversation_returns_404(auth_client: TestClient) -> None:
+    """存在しない会話記録の 1 件取得は 404 になること。"""
+    response = auth_client.get("/conversations/999999")
+
+    assert response.status_code == 404
+    assert "999999" in response.json()["detail"]
+
+
+def test_cannot_get_another_users_conversation(
+    auth_client: TestClient, other: LoggedInUser, card_id: int
+) -> None:
+    """他のユーザーの会話記録は 1 件取得できないこと。"""
+    created = _add(auth_client, card_id, transcript="秘密の会話")
+
+    response = auth_client.get(f"/conversations/{created['id']}", headers=other.headers)
+
+    assert response.status_code == 404
 
 
 def test_list_conversations_of_missing_card_returns_404(auth_client: TestClient) -> None:
@@ -329,6 +397,7 @@ def test_deleting_a_card_deletes_its_conversations(auth_client: TestClient, card
     [
         ("POST", "/cards/1/conversations"),
         ("GET", "/cards/1/conversations"),
+        ("GET", "/conversations/1"),
         ("PATCH", "/conversations/1"),
         ("DELETE", "/conversations/1"),
     ],
@@ -417,9 +486,14 @@ def test_openapi_contains_conversation_endpoints(auth_client: TestClient) -> Non
     assert "404" in nested["post"]["responses"]
     list_schema = nested["get"]["responses"]["200"]["content"]["application/json"]["schema"]
     assert list_schema["type"] == "array"
-    assert list_schema["items"]["$ref"].endswith("/ConversationRead")
+    # 一覧は文字起こしを含まない形
+    assert list_schema["items"]["$ref"].endswith("/ConversationSummaryRead")
 
     flat = schema["paths"]["/conversations/{conversation_id}"]
+    # 1 件取得は文字起こしつきの形
+    detail_schema = flat["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+    assert detail_schema["$ref"].endswith("/ConversationRead")
+    assert "404" in flat["get"]["responses"]
     assert flat["patch"]["requestBody"]["content"]["application/json"]["schema"]["$ref"].endswith(
         "/ConversationUpdate"
     )
@@ -432,3 +506,10 @@ def test_openapi_contains_conversation_endpoints(auth_client: TestClient) -> Non
     assert "card_id" not in schema["components"]["schemas"]["ConversationUpdate"]["properties"]
     # 出力には含まれること（PATCH / DELETE を呼ぶ側が親を知るため）
     assert "card_id" in schema["components"]["schemas"]["ConversationRead"]["properties"]
+    assert "card_id" in schema["components"]["schemas"]["ConversationSummaryRead"]["properties"]
+
+    # 文字起こしは「全文つきの形」にだけあること
+    assert "transcript" in schema["components"]["schemas"]["ConversationRead"]["properties"]
+    summary_props = schema["components"]["schemas"]["ConversationSummaryRead"]["properties"]
+    assert "transcript" not in summary_props
+    assert "summary" in summary_props  # 要約は一覧でも読むので含まれる

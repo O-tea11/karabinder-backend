@@ -188,7 +188,22 @@ uv run python -m app.workers
 - OCR を入れていなくても、API の起動・テスト・CI のチェックはすべて動きます（YomiToku を使うテストだけが skip されます）。
 
 名刺画像をアップロードすると OCR のジョブが積まれ、`GET /cards/{card_id}/ocr` で状態と下書きを確かめられます。
-仕組みは [docs/12-card-ocr.md](docs/12-card-ocr.md) を参照してください。
+仕組みは [docs/15-card-ocr.md](docs/15-card-ocr.md) を参照してください。
+
+#### 文字起こしのモデルについて
+
+録音をアップロードすると、worker が faster-whisper で文字起こしをします（音声は外部に送りません）。
+**初回のジョブで、モデル（`large-v3-turbo` で 1.5 GB ほど）が `models/whisper/` にダウンロードされます。**
+ダウンロードの間ジョブは進まないので、最初の 1 回だけ時間がかかります（`models/` は `.gitignore` で除外済み）。
+
+処理にかかる時間は、worker を動かす機械によって大きく変わります。4 コアの CPU（GPU 無し）では **10 分の録音で約 4 分**でした（実時間の 0.38 倍。詳細は [docs/14-transcription.md](docs/14-transcription.md) §6）。手元の目安を測るには次を実行します。
+
+```bash
+uv run python -m scripts.measure_transcription <音声ファイル>
+```
+
+モデルを替える・GPU を使う場合は、`.env` の `TRANSCRIPTION_*`（`.env.example` を参照）で設定します。
+仕組みと選定の理由は [docs/14-transcription.md](docs/14-transcription.md) にあります。
 
 ### フロントエンド側の型生成
 
