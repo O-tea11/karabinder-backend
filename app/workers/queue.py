@@ -81,6 +81,7 @@ def enqueue(
     timeout: int = JOB_TIMEOUT_SECONDS,
     queue: Queue | None = None,
     settings: Settings | None = None,
+    job_id: str | None = None,
 ) -> Job:
     """ジョブをキューに積み、すぐに Job を返す（実行は worker が後で行う）。
 
@@ -102,6 +103,11 @@ def enqueue(
         キューを渡す。テストが dependency_overrides で差し替えられるのは
         依存関係だけなので、ここで get_queue() を呼んでしまうと
         テスト用の Redis（DB 15）に向けられない。
+
+    job_id を渡せるようにしている理由:
+        ジョブ ID を自分で決めたいことがある。OCR では、ジョブを積む前に
+        ジョブ ID を名刺に記録しておく必要がある（docs/specs/card-ocr.md OCR-05）。
+        省略すると RQ が UUID を作る。
     """
     target = queue or get_queue(settings)
     return target.enqueue_call(
@@ -111,6 +117,7 @@ def enqueue(
         result_ttl=JOB_RESULT_TTL_SECONDS,
         failure_ttl=JOB_FAILURE_TTL_SECONDS,
         meta={OWNER_META_KEY: user_id},
+        job_id=job_id,
     )
 
 

@@ -33,6 +33,9 @@ uv run alembic check            # モデルとマイグレーションのずれ�
 uv run pytest
 ```
 
+- OCR（`app/ocr/`・`app/workers/tasks/ocr.py`）を変えたときは、`uv sync --extra ocr` で YomiToku を入れて `uv run pytest` も流す。本物の YomiToku で読むテスト（`tests/test_ocr_yomitoku.py`）は、YomiToku が入っている環境でだけ動き、CI では skip される。
+- YomiToku・PyTorch・numpy などの `ocr` の依存は、モジュールの先頭で import しない（API と CI は入れずに動かすため。`docs/specs/card-ocr.md` OCR-02）。
+
 ## 守ること
 
 - `main` に直接 push しない。ブランチ名は `(name)/(変更箇所)`（例: `nakai/cards-crud`）。
