@@ -118,7 +118,7 @@ def update_conversation(
 def set_conversation_audio_key(
     db: Session, conversation: Conversation, audio_key: str
 ) -> Conversation:
-    """録音のキーを記録し、前の文字起こしを消す（AUD-04、TRN-18）。
+    """録音のキーを記録し、前の文字起こしと要約を消す（AUD-04、TRN-18、SUM-16）。
 
     専用の関数にしている理由:
         audio_key は利用者の入力（ConversationUpdate）では変えられない項目で、
@@ -127,9 +127,10 @@ def set_conversation_audio_key(
         この関数の呼び出し元だけ見れば追える
         （名刺画像の set_card_image_key と同じ）。
 
-    transcript を消す理由（TRN-18）:
-        録音が差し替わると、前の文字起こしはその録音の内容ではなくなる。
-        残しておくと、画面には古い録音の文字起こしが出たままになる。
+    transcript と summary を消す理由（TRN-18、SUM-16）:
+        録音が差し替わると、前の文字起こしも、そこから作った要約も、
+        その録音の内容ではなくなる。残しておくと、画面には古い録音の
+        文字起こしと要約が出たままになる。
 
         文字起こしのジョブ側と対になっている:
             ジョブは transcript が空のときだけ保存する（TRN-17）。
@@ -140,6 +141,7 @@ def set_conversation_audio_key(
     """
     conversation.audio_key = audio_key
     conversation.transcript = None
+    conversation.summary = None
     db.commit()
     db.refresh(conversation)
     return conversation

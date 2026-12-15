@@ -34,6 +34,11 @@ dependencies = [
     "fastapi[standard]>=0.165.0",
     # 環境変数を Pydantic のモデルとして型付きで読むためのライブラリ。
     "faster-whisper>=1.2.1",
+    # HTTP クライアント。要約の Ollama への呼び出しに使う（app/core/summarize.py）。
+    #
+    # fastapi[standard] 経由でも入るが、自分たちのコードが直接 import するものは
+    # 明示して書く（依存の整理で fastapi[standard] が変わっても壊れないように）
+    "httpx>=0.29.0",
     "psycopg[binary]>=3.3.9",
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
