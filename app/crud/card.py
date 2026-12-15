@@ -26,6 +26,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.tag import CardTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
 
 
@@ -125,9 +126,18 @@ def _last_met_at_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[da
 
 
 def list_cards(
-    db: Session, *, owner_id: int, q: str | None = None, limit: int = 50, offset: int = 0
+    db: Session,
+    *,
+    owner_id: int,
+    q: str | None = None,
+    tag: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ) -> Sequence[Card]:
     """owner_id のユーザーの名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
+
+    tag を渡すと、その名前のタグが付いた名刺だけにする（docs/specs/tags.md TAG-24〜TAG-27）。
+    tag は正規化した後の名前を受け取る（app/schemas/tag.py の normalize_tag_name）。
 
     検索（q）も持ち主の絞り込みの内側で行う:
         WHERE owner_id = ? AND (name ILIKE ? OR ...) の形になる。
@@ -201,9 +211,27 @@ def list_cards(
     last_met_at = _last_met_at_expression()
     stmt = (
         select(Card)
-        .options(with_expression(Card.last_met_at, last_met_at))
+        # タグは一覧にも含める（TAG-22）。selectinload で、ページに載る名刺のタグを
+        # まとめて 1 回で読む（TAG-23）。名刺ごとに card.tags を読むと N+1 になる
+        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
         .where(Card.owner_id == owner_id)
     )
+
+    # タグでの絞り込み（TAG-24）。
+    #   cards.id IN (そのタグが付いた名刺の id) の形にする。
+    #   JOIN で絞ると名刺の行が JOIN の結果として作り直され、並び順やページ分けと
+    #   組み合わせたときに考えることが増える。IN なら名刺の行はそのままで、条件が 1 つ増えるだけ。
+    #
+    #   タグの持ち主を条件に入れる理由（TAG-26）:
+    #     名刺の持ち主で絞っているので結果は同じだが、「他のユーザーのタグを名前で探す」
+    #     SQL にしないことで、読み手が持ち主の漏れを疑わなくて済む
+    if tag:
+        tagged_card_ids = (
+            select(CardTag.card_id)
+            .join(Tag, Tag.id == CardTag.tag_id)
+            .where(Tag.owner_id == owner_id, Tag.name == tag)
+        )
+        stmt = stmt.where(Card.id.in_(tagged_card_ids))
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
@@ -322,7 +350,9 @@ def list_cards_for_export(
     last_met_at = _last_met_at_expression(*conditions)
     stmt = (
         select(Card, _latest_summary_expression(*conditions))
-        .options(with_expression(Card.last_met_at, last_met_at))
+        # タグの列（docs/specs/tags.md TAG-29）。selectinload なら名刺の枚数によらず
+        # タグの SELECT は 1 本増えるだけ（TAG-31）
+        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
         .where(Card.owner_id == owner_id)
         .order_by(*_card_list_order(last_met_at))
     )
@@ -393,6 +423,7 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         .options(
             selectinload(Card.conversations),
             selectinload(Card.notes),
+            selectinload(Card.tags),
             with_expression(Card.last_met_at, _last_met_at_expression()),
         )
         .where(Card.id == card_id, Card.owner_id == owner_id)

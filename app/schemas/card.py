@@ -24,6 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from app.schemas.conversation import ConversationSummaryRead
 from app.schemas.note import NoteRead
+from app.schemas.tag import TagRead
 
 
 class CardBase(BaseModel):
@@ -145,6 +146,14 @@ class CardRead(CardBase):
         description="最後に会った日時（会話記録の最大の met_at）。会話記録が無ければ null",
         examples=["2026-12-08T01:30:00Z"],
     )
+
+    # 名刺に付いたタグ（#28。docs/specs/tags.md TAG-22）。名前の順。
+    #
+    # 会話記録と違って一覧にも含める理由:
+    #   タグは短い文字列で、名刺 1 枚に数個しか付かない。一覧の画面で
+    #   タグを見せたいので、応答が大きくなる心配より使い勝手を取る。
+    # 既定値を付けない理由は last_met_at・conversations と同じ（required のままにする）
+    tags: list[TagRead] = Field(description="この名刺に付いたタグ（名前の順）。無ければ空の配列")
 
     # DB の image_key（ストレージ上のキー）を読み込むためだけの項目。
     # exclude=True にすると、レスポンスにも OpenAPI にも出ない。

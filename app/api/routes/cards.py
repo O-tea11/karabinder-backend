@@ -23,8 +23,10 @@ from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_ty
 from app.crud import card as crud_card
 from app.db.session import DbSession
 from app.models.card import Card
+from app.models.tag import TAG_NAME_MAX_LENGTH
 from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
+from app.schemas.tag import normalize_tag_name
 from app.workers.queue import enqueue
 from app.workers.tasks.ocr import run_card_ocr
 
@@ -88,6 +90,17 @@ def list_cards(
             examples=["山田"],
         ),
     ] = None,
+    tag: Annotated[
+        str | None,
+        Query(
+            max_length=TAG_NAME_MAX_LENGTH,
+            description=(
+                "タグの名前。このタグが付いた名刺だけを返す（完全一致。全角・半角は揃えて比べる）。"
+                "空または未指定なら絞り込まない"
+            ),
+            examples=["展示会A"],
+        ),
+    ] = None,
     limit: Annotated[
         int,
         Query(
@@ -144,7 +157,12 @@ def list_cards(
         「空文字を含む名刺を探している」ではない。
         空白だけの入力も同じ扱いにする（仕様書 CARD-24）。
     """
-    cards = crud_card.list_cards(db, owner_id=user.id, q=q, limit=limit, offset=offset)
+    # タグの名前は、付けるときと同じ正規化をしてから比べる（TAG-24）。
+    # 正規化して空になる（空白だけ）なら絞り込まない（TAG-27。q と同じ扱い）
+    tag_name = normalize_tag_name(tag) if tag is not None else ""
+    cards = crud_card.list_cards(
+        db, owner_id=user.id, q=q, tag=tag_name or None, limit=limit, offset=offset
+    )
     return [CardRead.model_validate(card) for card in cards]
 
 

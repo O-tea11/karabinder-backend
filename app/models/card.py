@@ -12,6 +12,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
     from app.models.note import Note
+    from app.models.tag import Tag
 
 
 class Card(Base):
@@ -182,6 +183,25 @@ class Card(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="desc(Note.created_at), desc(Note.id)",
+    )
+
+    # この名刺に付いたタグ（#28。docs/specs/tags.md）。
+    #
+    # secondary="card_tags" で、中間テーブルを飛ばしてタグを読む（多対多）。
+    # card.tags に Tag を足し引きすると、SQLAlchemy が card_tags の行を足し引きする。
+    #
+    # order_by に collate("C") を付ける理由（TAG-10）:
+    #   文字の並べ方（照合順序）は DB の設定で決まり、手元（--locale=C）と
+    #   CI（既定）で違う。指定しないと、大文字と小文字の順番などが環境で変わる。
+    #   C（文字コード順）に固定すると、どの環境でも同じ順に並ぶ。
+    #   文字列で書くのは、Tag がこのファイルを import していないため（循環 import を避ける）
+    #
+    # passive_deletes=True: 名刺を消したときの card_tags の行は、DB の ON DELETE CASCADE が
+    #   消す。これが無いと SQLAlchemy が中間テーブルの行を先に 1 行ずつ DELETE する
+    tags: Mapped[list["Tag"]] = relationship(
+        secondary="card_tags",
+        order_by='Tag.name.collate("C")',
+        passive_deletes=True,
     )
 
     def __repr__(self) -> str:

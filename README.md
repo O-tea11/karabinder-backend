@@ -156,6 +156,8 @@ uv run fastapi dev app/main.py
 
 名刺は `GET /exports/cards.csv` で CSV に書き出せます（最後に会った日時と最新の会話の要約を含みます）。`?from=2026-12-01&to=2026-12-31` のように、会った期間で絞ることもできます。BOM 付きの UTF-8 なので、Excel で開いても文字化けしません。応答は JSON ではないので、フロントからは `fetch` の `blob()` などで受け取ります。仕組みは [docs/16-csv-export.md](docs/16-csv-export.md) を参照してください。
 
+名刺にはタグを付けられます（`POST /cards/{card_id}/tags` に `{"name": "展示会A"}`）。自分のタグの一覧は `GET /tags`、タグでの絞り込みは `GET /cards?tag=展示会A` です。仕組みは [docs/17-card-tags.md](docs/17-card-tags.md) を参照してください。
+
 ### 6. worker を起動する（ジョブを動かすとき）
 
 OCR や文字起こしのような時間のかかる処理は、API とは別のプロセス（worker）が実行します。
