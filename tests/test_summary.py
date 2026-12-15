@@ -24,12 +24,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core import summarize as summarize_core
 from app.core.config import Settings
 from app.core.summarize import (
     ELLIPSIS,
     MAX_BULLETS,
     SummarizationError,
     extract_bullets,
+    split_into_chunks,
     summarize_transcript,
     trim_transcript,
 )
@@ -156,6 +158,98 @@ def test_trim_transcript_keeps_both_ends() -> None:
 def test_trim_transcript_keeps_short_text_as_is() -> None:
     """上限に収まる文字起こしは、そのまま渡すこと（SUM-10）。"""
     assert trim_transcript(TRANSCRIPT, 4000) == TRANSCRIPT
+
+
+def test_split_into_chunks_cuts_at_sentence_ends() -> None:
+    """文の区切りで分け、元の文章を失わないこと（SUM-10、T-12）。
+
+    文字数だけで機械的に切ると、文の途中で切れて意味が変わる
+    （「見積もりは出せません」→「見積もりは出せ」＋「ません」）。
+    """
+    text = "".join(f"これは{i}番目の文です。" for i in range(20))
+
+    chunks = split_into_chunks(text, 60)
+
+    assert len(chunks) > 1, "分割されていない"
+    assert "".join(chunks) == text, "元の文章が失われている"
+    for chunk in chunks:
+        assert chunk.endswith("。"), f"文の途中で切れている: {chunk[-20:]}"
+
+
+def test_split_into_chunks_keeps_short_text_as_one() -> None:
+    """上限に収まる文字起こしは分割しないこと（余計な往復を増やさない）。"""
+    assert split_into_chunks(TRANSCRIPT, 4000) == [TRANSCRIPT]
+
+
+def test_split_into_chunks_cuts_a_long_sentence_without_punctuation() -> None:
+    """句点が無いまま長くなった文も、上限で切ること（SUM-10）。
+
+    話し言葉の文字起こしでは、句点が入らないまま長く続くことがある。
+    そこで止まると、1 回に渡す量を抑えられない。
+    """
+    text = "あ" * 300
+
+    chunks = split_into_chunks(text, 100)
+
+    assert len(chunks) == 3
+    assert all(len(chunk) <= 100 for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_summarize_transcript_summarizes_each_chunk_then_combines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """長い文字起こしは、部分ごとに要約してからまとめること（SUM-10、T-13）。
+
+    なぜこの形にしたか（実機で分かった）:
+        9,683 文字を一度に渡したところ、小さいモデルは冒頭の数行ぶんしか
+        要約しなかった。1 回に渡す量を減らし、部分ごとの要点を
+        まとめ直すことで、会話全体が要約に入る。
+
+    ここでは LLM を呼ばず、問い合わせの回数と渡した内容だけを確かめる。
+    """
+    prompts: list[str] = []
+
+    def fake_chat(prompt: str, settings: Settings, *, num_ctx: int) -> str:
+        prompts.append(prompt)
+        return "- 要点\n- もう 1 つの要点"
+
+    monkeypatch.setattr(summarize_core, "_chat", fake_chat)
+    # 1 かたまり 2500 文字なので、7500 文字なら 3 つに分かれる
+    transcript = "".join(f"これは{i}番目の文です。" for i in range(700))
+    settings = Settings(summary_max_input_chars=20000, storage_secret_key="x" * 32)
+
+    summary = summarize_core.summarize_transcript(transcript, settings=settings)
+
+    chunks = split_into_chunks(transcript, summarize_core._CHUNK_CHARS)
+    # 部分ごとに 1 回 + まとめで 1 回
+    assert len(prompts) == len(chunks) + 1
+    # 部分の問い合わせには、その部分の文字起こしが入っている
+    assert chunks[0][:40] in prompts[0]
+    assert chunks[-1][:40] in prompts[-2]
+    # まとめの問い合わせには、部分ごとの要点が入っていて、文字起こしは入っていない
+    assert "部分ごとに書き出した要点" in prompts[-1]
+    assert chunks[0][:40] not in prompts[-1]
+    assert summary.startswith("- ")
+
+
+def test_summarize_transcript_uses_a_single_call_for_short_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """短い文字起こしは 1 回の問い合わせで済ませること（SUM-10）。"""
+    prompts: list[str] = []
+
+    def fake_chat(prompt: str, settings: Settings, *, num_ctx: int) -> str:
+        prompts.append(prompt)
+        return "- 要点"
+
+    monkeypatch.setattr(summarize_core, "_chat", fake_chat)
+    settings = Settings(storage_secret_key="x" * 32)
+
+    summarize_core.summarize_transcript(TRANSCRIPT, settings=settings)
+
+    assert len(prompts) == 1
+    assert TRANSCRIPT in prompts[0]
 
 
 # ================================================================ ジョブ本体

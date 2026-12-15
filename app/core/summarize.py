@@ -19,6 +19,7 @@ FastAPI にも DB にも依存させない:
 """
 
 import logging
+import re
 
 import httpx
 
@@ -45,7 +46,20 @@ ELLIPSIS = "\n…（中略）…\n"
 #                            日本語はおおよそ 1 文字 1 トークンなので 16384 とした
 _TEMPERATURE = 0.2
 _NUM_PREDICT = 400
-_NUM_CTX = 16384
+# 1 回に渡すのは 1 かたまり（_CHUNK_CHARS）なので、広い num_ctx は要らない。
+# CPU ではここを広げるほど遅くなるため、必要なだけにする
+_NUM_CTX_PART = 4096
+# まとめのときは、部分ごとの要点を全部渡すので少し広く取る
+_NUM_CTX_COMBINE = 8192
+
+# 分割して要約するときの 1 かたまりの大きさ（文字）。
+#
+# 2500 にしている理由:
+#   小さいモデルは、長い文章を渡すと冒頭だけを読んで薄くまとめる
+#   （実機で 9,683 文字を一度に渡したところ、冒頭の数行ぶんしか要約されなかった）。
+#   1 回に渡す量を減らせば、その範囲はきちんと読む。
+#   小さくするほど回数が増えて遅くなるので、その折り合いの値。
+_CHUNK_CHARS = 2500
 
 # 箇条書きとして扱う行の始まり（SUM-09）。
 # モデルによって "- " だったり "・" だったりするので、どれも受け付けて "- " に揃える
@@ -67,6 +81,36 @@ _USER_PROMPT_TEMPLATE = """次の会話の文字起こしを要約してくだ�
 
 文字起こし:
 {transcript}"""
+
+# 分割したときに、かたまりごとに使う指示（SUM-10）。
+# 「この部分のことだけ書く」と明示しないと、モデルは毎回
+# 会話全体をまとめようとして、結局どの部分も薄くなる
+_PART_PROMPT_TEMPLATE = """次の文章は、1 つの会話の文字起こしを分割したうちの一部です。
+この部分に出てくる要点だけを、日本語の箇条書きで書き出してください。
+
+条件:
+- 各行は「- 」で始める
+- この部分に書かれていないことは書かない（推測で補わない）
+- 会話全体のまとめは書かない（この部分のことだけ）
+- 前置きや説明は書かず、箇条書きだけを出力する
+
+文字起こし（{index}/{total}）:
+{chunk}"""
+
+# 部分ごとの要点をまとめて、最終的な要約にするときの指示（SUM-10）
+_COMBINE_PROMPT_TEMPLATE = """次は、1 つの会話の文字起こしを分割して、部分ごとに書き出した要点です。
+これらをまとめて、会話全体の要約を作ってください。
+
+条件:
+- 日本語の箇条書きで、3 行以上 5 行以内
+- 各行は「- 」で始める
+- 相手の課題、検討の状況、次にすることを中心に書く
+- 下の要点に無いことは書かない（推測で補わない）
+- 同じ内容が重なっている場合は 1 行にまとめる
+- 前置きや説明は書かず、箇条書きだけを出力する
+
+部分ごとの要点:
+{parts}"""
 
 
 class SummarizationError(Exception):
@@ -133,44 +177,153 @@ def extract_bullets(text: str) -> str:
     return "\n".join(lines[:MAX_BULLETS])
 
 
+def split_into_chunks(text: str, chunk_chars: int) -> list[str]:
+    """文字起こしを、だいたい chunk_chars 文字ずつのかたまりに分ける（SUM-10）。
+
+    文（「。」か改行）の区切りで分ける理由:
+        文字数だけで機械的に切ると、文の途中で切れて意味が変わる。
+        「見積もりは出せません」が「見積もりは出せ」と「ません」に
+        分かれると、要約が逆の意味になりかねない。
+
+    1 文が長すぎる場合:
+        句点が無いまま chunk_chars を超えることがある（話し言葉の
+        文字起こしでは珍しくない）。その場合だけは文字数で切る。
+    """
+    if chunk_chars <= 0 or len(text) <= chunk_chars:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for sentence in _split_sentences(text):
+        for piece in _split_long_sentence(sentence, chunk_chars):
+            if current and len(current) + len(piece) > chunk_chars:
+                chunks.append(current)
+                current = piece
+            else:
+                current += piece
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _split_sentences(text: str) -> list[str]:
+    """文の区切り（「。」と改行）を残したまま分ける。"""
+    return [part for part in re.findall(r"[^。\n]*[。\n]|[^。\n]+", text) if part]
+
+
+def _split_long_sentence(sentence: str, chunk_chars: int) -> list[str]:
+    """句点が無いまま長くなった文を、文字数で切り分ける。"""
+    if len(sentence) <= chunk_chars:
+        return [sentence]
+    return [sentence[i : i + chunk_chars] for i in range(0, len(sentence), chunk_chars)]
+
+
 def summarize_transcript(transcript: str, *, settings: Settings | None = None) -> str:
     """文字起こしを要約して返す（箇条書き 3〜5 行）。
+
+    分割して要約してからまとめる（map-reduce）理由（SUM-10）:
+        長い文字起こしを一度に渡すと、小さいモデルは冒頭だけを読んで
+        薄くまとめる。実機で 9,683 文字を一度に渡したところ、
+        冒頭の数行ぶんしか要約されなかった。
+        かたまりごとに要点を書き出させてから、それらをまとめると、
+        会話全体が要約に入る。
+
+        代わりに、生成の回数が「かたまりの数 + 1」になる。
+        CPU では回数がそのまま時間になるので、かたまりを小さくしすぎない。
+
+    かたまりが 1 つで済む場合:
+        短い会話では分割せず、1 回で要約する（余計な往復を増やさない）。
 
     返すもの:
         整えたあとの箇条書き。元の文字起こしは変更しない。
 
-    stream=False にしている理由:
-        Ollama は既定で生成を少しずつ返す（ストリーミング）。
-        ここでは全部できてから保存するので、受け取るのを 1 回にする方が簡単。
-
     ログに本文を出さない理由:
         会話の中身（第三者の発言）なので、残す場所を増やさない。
-        長さだけを出す（JOB-11 と同じ考え方）。
+        長さと件数だけを出す（JOB-11 と同じ考え方）。
     """
     settings = settings or get_settings()
     trimmed = trim_transcript(transcript, settings.summary_max_input_chars)
+    chunks = split_into_chunks(trimmed, _CHUNK_CHARS)
 
+    logger.info(
+        "要約を作ります: model=%s / 文字起こし %d 文字（モデルに渡すのは %d 文字を %d 個に分割）",
+        settings.summary_model,
+        len(transcript),
+        len(trimmed),
+        len(chunks),
+    )
+
+    if len(chunks) == 1:
+        content = _chat(
+            _USER_PROMPT_TEMPLATE.format(transcript=chunks[0]), settings, num_ctx=_NUM_CTX_PART
+        )
+    else:
+        parts: list[str] = []
+        for index, chunk in enumerate(chunks, start=1):
+            logger.info("部分 %d/%d を要約しています（%d 文字）", index, len(chunks), len(chunk))
+            part = _chat(
+                _PART_PROMPT_TEMPLATE.format(index=index, total=len(chunks), chunk=chunk),
+                settings,
+                num_ctx=_NUM_CTX_PART,
+            )
+            # 部分ごとの出力も箇条書きに整えてからまとめに渡す。
+            # 前置きが混ざったままだと、まとめの段で前置きまで要約されてしまう
+            parts.append(_clean_part(part))
+        logger.info("部分の要点をまとめています（%d 個）", len(parts))
+        content = _chat(
+            _COMBINE_PROMPT_TEMPLATE.format(parts="\n".join(parts)),
+            settings,
+            num_ctx=_NUM_CTX_COMBINE,
+        )
+
+    summary = extract_bullets(content)
+    logger.info("要約ができました: %d 文字 / %d 行", len(summary), len(summary.splitlines()))
+    return summary
+
+
+def _clean_part(text: str) -> str:
+    """部分ごとの出力から、箇条書きの行だけを残す。
+
+    extract_bullets と違って行数を絞らない理由:
+        ここはまとめに渡す材料なので、5 行に切ると
+        後半の部分の情報が落ちる。前置きを捨てるだけにする。
+    """
+    bullets: list[str] = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        for mark in _BULLET_MARKS:
+            if line.startswith(mark):
+                body = line[len(mark) :].strip()
+                if body:
+                    bullets.append(f"- {body}")
+                break
+    if bullets:
+        return "\n".join(bullets)
+    # 箇条書きが無いときは、空行を落としてそのまま渡す（材料を失わない）
+    return "\n".join(line.strip() for line in text.splitlines() if line.strip())
+
+
+def _chat(prompt: str, settings: Settings, *, num_ctx: int) -> str:
+    """Ollama に 1 回問い合わせて、返ってきた文章を返す。
+
+    stream=False にしている理由:
+        Ollama は既定で生成を少しずつ返す（ストリーミング）。
+        ここでは全部できてから使うので、受け取るのを 1 回にする方が簡単。
+    """
     payload = {
         "model": settings.summary_model,
         "messages": [
             {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": _USER_PROMPT_TEMPLATE.format(transcript=trimmed)},
+            {"role": "user", "content": prompt},
         ],
         "stream": False,
         "options": {
             "temperature": _TEMPERATURE,
             "num_predict": _NUM_PREDICT,
-            "num_ctx": _NUM_CTX,
+            "num_ctx": num_ctx,
         },
     }
-
     url = f"{settings.ollama_url.rstrip('/')}/api/chat"
-    logger.info(
-        "要約を作ります: model=%s / 文字起こし %d 文字（モデルに渡すのは %d 文字）",
-        settings.summary_model,
-        len(transcript),
-        len(trimmed),
-    )
     try:
         response = httpx.post(url, json=payload, timeout=settings.summary_request_timeout_seconds)
     except httpx.HTTPError as exc:
@@ -190,10 +343,7 @@ def summarize_transcript(transcript: str, *, settings: Settings | None = None) -
     content = response.json().get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
         raise SummarizationError("Ollama の応答に要約が含まれていません")
-
-    summary = extract_bullets(content)
-    logger.info("要約ができました: %d 文字 / %d 行", len(summary), len(summary.splitlines()))
-    return summary
+    return content
 
 
 def _error_message(response: httpx.Response) -> str:
