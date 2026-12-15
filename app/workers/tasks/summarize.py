@@ -1,6 +1,6 @@
 """文字起こしを要約するジョブ（Issue #26）。
 
-仕様は docs/specs/summary.md §5、理由は docs/15-summary.md。
+仕様は docs/specs/summary.md §5、理由は docs/18-summary.md。
 
 このジョブがやること:
     1. 会話記録を DB から読む
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 # 既定は 10 分（app/workers/queue.py の JOB_TIMEOUT_SECONDS）だが、
 # CPU での生成は遅く、長い文字起こしでは足りない。
 #
-# 1 時間にした根拠（実機での計測。docs/15-summary.md §7）:
+# 1 時間にした根拠（実機での計測。docs/18-summary.md §7）:
 #   qwen2.5:3b で、2,500 文字のかたまり 1 つに約 100 秒かかった。
 #   上限いっぱいの 12,000 文字なら 5 分割 + まとめで 10 分前後。
 #   既定を 7b に上げるとその 2〜3 倍になるため、30 分では足りないことがある。

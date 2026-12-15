@@ -1,6 +1,6 @@
 """文字起こしを要約する（Ollama で動かすローカル LLM）。
 
-仕様は docs/specs/summary.md、理由は docs/15-summary.md。
+仕様は docs/specs/summary.md、理由は docs/18-summary.md。
 
 テキストを外部の API に送らない:
     文字起こしには会話の相手（第三者）が話した内容がそのまま入る。
@@ -11,7 +11,7 @@ Ollama を HTTP で呼ぶ理由:
     文字起こし（faster-whisper）はライブラリとして Python のプロセスに読み込むが、
     LLM は別のプロセス（Ollama）に任せて HTTP で呼ぶ。
     モデルの取得・更新・メモリの管理を Ollama に任せられ、
-    worker のプロセスに数 GB のモデルを抱えずに済む（docs/15-summary.md §3）。
+    worker のプロセスに数 GB のモデルを抱えずに済む（docs/18-summary.md §3）。
 
 FastAPI にも DB にも依存させない:
     「このテキストを要約する」だけを行う。呼ぶのは worker

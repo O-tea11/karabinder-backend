@@ -1,9 +1,10 @@
 """名刺（cards テーブル）のモデル定義。"""
 
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, query_expression, relationship
 
 from app.db.base import Base
@@ -11,6 +12,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
     from app.models.note import Note
+    from app.models.tag import Tag
 
 
 class Card(Base):
@@ -86,6 +88,24 @@ class Card(Base):
     # 入力で受け取ると、他人の画像のキーを書き込んで読めてしまうため
     # （docs/specs/card-image.md §2・§3、docs/11-card-image.md §5）
     image_key: Mapped[str | None] = mapped_column(String(1024))
+
+    # ---- 名刺画像の OCR（docs/specs/card-ocr.md §3、docs/15-card-ocr.md §6〜§7）----
+    #
+    # OCR の状態: queued / running / done / failed。一度も OCR していなければ NULL。
+    # Enum 型にしていない理由: 状態を増やすたびに PostgreSQL の型の変更（マイグレーション）が
+    # 要るため。値は API の Literal（app/schemas/card_ocr.py の OcrStatus）で縛る
+    ocr_status: Mapped[str | None] = mapped_column(String(20))
+
+    # 最新の OCR のジョブ ID。撮り直しで新しいジョブが積まれた後に、古いジョブが
+    # 結果を書き込まないようにするために使う（ジョブは書き込む前にこの値と自分の ID を比べる）
+    ocr_job_id: Mapped[str | None] = mapped_column(String(64))
+
+    # OCR の下書き（app/schemas/card_ocr.py の CardOcrDraft を JSON にしたもの）。
+    # 名刺の項目には書き込まず、ユーザーが確認してから PATCH で確定する（OCR-19）。
+    # JSONB にしている理由: 「名刺と一緒に読み書きし、中身で検索しない」まとまりなので、
+    # 列を 7 つ足すより 1 つの JSON にまとめる方が単純。JSONB は PostgreSQL の、
+    # 解析済みの形で保存する JSON 型（JSON 型より読み出しが速く、中身での検索もできる）
+    ocr_draft: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
     # 名刺を撮影した日時。会話記録と紐づける基準になる重要な値。
     # timezone=True にすると PostgreSQL の timestamptz 型になり、
@@ -163,6 +183,25 @@ class Card(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         order_by="desc(Note.created_at), desc(Note.id)",
+    )
+
+    # この名刺に付いたタグ（#28。docs/specs/tags.md）。
+    #
+    # secondary="card_tags" で、中間テーブルを飛ばしてタグを読む（多対多）。
+    # card.tags に Tag を足し引きすると、SQLAlchemy が card_tags の行を足し引きする。
+    #
+    # order_by に collate("C") を付ける理由（TAG-10）:
+    #   文字の並べ方（照合順序）は DB の設定で決まり、手元（--locale=C）と
+    #   CI（既定）で違う。指定しないと、大文字と小文字の順番などが環境で変わる。
+    #   C（文字コード順）に固定すると、どの環境でも同じ順に並ぶ。
+    #   文字列で書くのは、Tag がこのファイルを import していないため（循環 import を避ける）
+    #
+    # passive_deletes=True: 名刺を消したときの card_tags の行は、DB の ON DELETE CASCADE が
+    #   消す。これが無いと SQLAlchemy が中間テーブルの行を先に 1 行ずつ DELETE する
+    tags: Mapped[list["Tag"]] = relationship(
+        secondary="card_tags",
+        order_by='Tag.name.collate("C")',
+        passive_deletes=True,
     )
 
     def __repr__(self) -> str:

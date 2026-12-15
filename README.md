@@ -154,6 +154,10 @@ uv run fastapi dev app/main.py
 名刺の API（`/cards`）はログインが必要で、ログイン中のユーザーの名刺だけを扱います。
 `/docs` で試すときは、`POST /auth/register` でユーザーを作り、右上の **Authorize** ボタンからそのメールアドレスとパスワードでログインしてください。
 
+名刺は `GET /exports/cards.csv` で CSV に書き出せます（最後に会った日時と最新の会話の要約を含みます）。`?from=2026-12-01&to=2026-12-31` のように、会った期間で絞ることもできます。BOM 付きの UTF-8 なので、Excel で開いても文字化けしません。応答は JSON ではないので、フロントからは `fetch` の `blob()` などで受け取ります。仕組みは [docs/16-csv-export.md](docs/16-csv-export.md) を参照してください。
+
+名刺にはタグを付けられます（`POST /cards/{card_id}/tags` に `{"name": "展示会A"}`）。自分のタグの一覧は `GET /tags`、タグでの絞り込みは `GET /cards?tag=展示会A` です。タグの名前の変更は `PATCH /tags/{tag_id}`、削除は `DELETE /tags/{tag_id}` です。仕組みは [docs/17-card-tags.md](docs/17-card-tags.md) を参照してください。
+
 ### 6. worker を起動する（ジョブを動かすとき）
 
 OCR や文字起こしのような時間のかかる処理は、API とは別のプロセス（worker）が実行します。
@@ -172,6 +176,23 @@ uv run python -m app.workers.tasks.ping 1 hello
 ```
 
 仕組みは [docs/08-job-queue.md](docs/08-job-queue.md) を参照してください。
+
+#### 名刺画像の OCR を動かすとき
+
+名刺画像の OCR（YomiToku）は、PyTorch を含む重いライブラリ（約 1 GB）を使うため、**任意の依存**にしています。
+`uv sync` だけでは入りません。OCR を動かす・試すときだけ、次のコマンドで入れてから worker を起動します。
+
+```bash
+uv sync --extra ocr
+uv run python -m app.workers
+```
+
+- 初回の OCR では、YomiToku のモデルを HuggingFace からダウンロードします（以後はキャッシュを使います）。画像や文字を外部に送ることはありません。
+- 後で `--extra ocr` を付けずに `uv sync` を実行すると、YomiToku は削除されます。
+- OCR を入れていなくても、API の起動・テスト・CI のチェックはすべて動きます（YomiToku を使うテストだけが skip されます）。
+
+名刺画像をアップロードすると OCR のジョブが積まれ、`GET /cards/{card_id}/ocr` で状態と下書きを確かめられます。
+仕組みは [docs/15-card-ocr.md](docs/15-card-ocr.md) を参照してください。
 
 #### 文字起こしのモデルについて
 
@@ -200,7 +221,7 @@ docker compose exec ollama ollama pull qwen2.5:7b
 
 モデルを替える場合は、`.env` の `SUMMARY_MODEL` を設定したうえで、そのモデル名で `ollama pull` します。CPU で動かすので、大きいモデルほど待ち時間が延びます（既定は約 4.7 GB の 7B。遅すぎる場合は `qwen2.5:3b` に下げられますが、要約から後半の内容が落ちやすくなります）。
 
-要約は「もっともらしいが事実と違う」という壊れ方をするため、**文字起こしと見比べて確かめる**手順を [docs/15-summary.md](docs/15-summary.md) §7 に置いています。仕組みと選定の理由も同じドキュメントにあります。
+要約は「もっともらしいが事実と違う」という壊れ方をするため、**文字起こしと見比べて確かめる**手順を [docs/18-summary.md](docs/18-summary.md) §7 に置いています。仕組みと選定の理由も同じドキュメントにあります。
 
 ### フロントエンド側の型生成
 

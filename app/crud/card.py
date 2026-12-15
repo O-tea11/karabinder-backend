@@ -18,13 +18,15 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload, with_expression
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.tag import CardTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
 
 
@@ -85,8 +87,11 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _last_met_at_expression() -> ScalarSelect[datetime]:
+def _last_met_at_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[datetime]:
     """名刺ごとの「最後に会った日」を求める副問い合わせを組み立てる。
+
+    conditions を渡すと、その条件に合う会話記録だけで求める
+    （書き出しの会った期間の指定。docs/specs/exports.md EXP-24）。
 
     scalar_subquery について:
         「1 行 1 列だけを返す問い合わせ」を、列と同じように使える形にする。
@@ -115,15 +120,24 @@ def _last_met_at_expression() -> ScalarSelect[datetime]:
     """
     return (
         select(func.max(Conversation.met_at))
-        .where(Conversation.card_id == Card.id)
+        .where(Conversation.card_id == Card.id, *conditions)
         .scalar_subquery()
     )
 
 
 def list_cards(
-    db: Session, *, owner_id: int, q: str | None = None, limit: int = 50, offset: int = 0
+    db: Session,
+    *,
+    owner_id: int,
+    q: str | None = None,
+    tag: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
 ) -> Sequence[Card]:
     """owner_id のユーザーの名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
+
+    tag を渡すと、その名前のタグが付いた名刺だけにする（docs/specs/tags.md TAG-24〜TAG-27）。
+    tag は正規化した後の名前を受け取る（app/schemas/tag.py の normalize_tag_name）。
 
     検索（q）も持ち主の絞り込みの内側で行う:
         WHERE owner_id = ? AND (name ILIKE ? OR ...) の形になる。
@@ -197,9 +211,27 @@ def list_cards(
     last_met_at = _last_met_at_expression()
     stmt = (
         select(Card)
-        .options(with_expression(Card.last_met_at, last_met_at))
+        # タグは一覧にも含める（TAG-22）。selectinload で、ページに載る名刺のタグを
+        # まとめて 1 回で読む（TAG-23）。名刺ごとに card.tags を読むと N+1 になる
+        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
         .where(Card.owner_id == owner_id)
     )
+
+    # タグでの絞り込み（TAG-24）。
+    #   cards.id IN (そのタグが付いた名刺の id) の形にする。
+    #   JOIN で絞ると名刺の行が JOIN の結果として作り直され、並び順やページ分けと
+    #   組み合わせたときに考えることが増える。IN なら名刺の行はそのままで、条件が 1 つ増えるだけ。
+    #
+    #   タグの持ち主を条件に入れる理由（TAG-26）:
+    #     名刺の持ち主で絞っているので結果は同じだが、「他のユーザーのタグを名前で探す」
+    #     SQL にしないことで、読み手が持ち主の漏れを疑わなくて済む
+    if tag:
+        tagged_card_ids = (
+            select(CardTag.card_id)
+            .join(Tag, Tag.id == CardTag.tag_id)
+            .where(Tag.owner_id == owner_id, Tag.name == tag)
+        )
+        stmt = stmt.where(Card.id.in_(tagged_card_ids))
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
@@ -224,17 +256,109 @@ def list_cards(
     # nullslast() が必要な理由:
     #   PostgreSQL は降順のとき NULL を先に置く（NULLS FIRST が既定）。
     #   指定しないと、会話記録が 1 件も無い名刺が一覧の先頭に並んでしまう。
-    stmt = (
-        stmt.order_by(
-            last_met_at.desc().nullslast(),
-            Card.created_at.desc(),
-            Card.id.desc(),
-        )
-        .limit(limit)
-        .offset(offset)
-    )
+    stmt = stmt.order_by(*_card_list_order(last_met_at)).limit(limit).offset(offset)
 
     return db.scalars(stmt).all()
+
+
+def _card_list_order(last_met_at: ScalarSelect[datetime]) -> tuple[Any, ...]:
+    """一覧の並び順（CARD-17）。書き出し（list_cards_for_export）でも同じ順にする（EXP-15）。
+
+    2 か所に同じ order_by を書くと、片方だけ直して一覧と CSV の並びが
+    食い違うことがあるので、1 か所にまとめる。各項目の意味は list_cards のコメントを参照。
+    """
+    return (
+        last_met_at.desc().nullslast(),
+        Card.created_at.desc(),
+        Card.id.desc(),
+    )
+
+
+def _latest_summary_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[str | None]:
+    """名刺ごとの「最新の会話記録の要約」を求める副問い合わせ（EXP-13）。
+
+    conditions は _last_met_at_expression と同じで、期間の中の会話記録だけから選ぶ（EXP-24）。
+
+    最大値のような集計ではなく「最新の 1 件の値」なので、max ではなく
+    ORDER BY ... LIMIT 1 で取る。
+
+            (SELECT conversations.summary FROM conversations
+             WHERE conversations.card_id = cards.id
+             ORDER BY met_at DESC, id DESC LIMIT 1)
+
+    並べ方を Card.conversations の order_by（met_at の降順、同じなら id の降順）と
+    揃えている理由:
+        名刺の詳細で一番上に見える会話記録の要約と、CSV の要約が一致するようにするため。
+
+    最新の会話記録の summary が NULL なら、古い会話記録の要約では埋めずに NULL を返す。
+    WHERE summary IS NOT NULL を足すと「最新の会話の要約」の欄に古い会話の内容が入り、
+    読む人が取り違える（docs/16-csv-export.md §6.1）。
+    """
+    return (
+        select(Conversation.summary)
+        .where(Conversation.card_id == Card.id, *conditions)
+        .order_by(Conversation.met_at.desc(), Conversation.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def list_cards_for_export(
+    db: Session,
+    *,
+    owner_id: int,
+    met_from: datetime | None = None,
+    met_before: datetime | None = None,
+) -> Sequence[tuple[Card, str | None]]:
+    """CSV の書き出し用に、owner_id のユーザーの名刺と最新の要約を取得する。
+
+    戻り値は (名刺, 最新の会話記録の要約) の組の並び。名刺の last_met_at も入っている。
+
+    会った期間（docs/specs/exports.md §2.1）:
+        met_from 以上・met_before 未満の met_at を持つ会話記録だけを見る。
+        どちらかを渡すと、その期間に会話記録がある名刺だけを返し（EXP-23）、
+        最後に会った日時と要約も期間の中の会話記録から求める（EXP-24）。
+        両方 None なら、会話記録の無い名刺も含めてすべて返す（EXP-22）。
+
+        日付ではなく日時の半開区間（以上・未満）で受け取る理由:
+            「12/31 まで」を 12/31 23:59:59 以下と書くと、ミリ秒の端数がこぼれる。
+            翌日 0:00 未満にすれば取りこぼしが無い。日本時間の日付から日時への
+            変換は app/core/card_export.py の jst_day_range が行う。
+
+        期間の中に会話記録があるかの判定に、副問い合わせ（EXISTS など）を足さない理由:
+            期間で絞った last_met_at は、期間の中に会話記録が無ければ NULL になる。
+            その NULL で弾けば、同じ副問い合わせを 2 回書かずに済む。
+
+    1 本の SELECT で取る理由（EXP-19）:
+        名刺ごとに card.conversations を読むと、枚数ぶん問い合わせが増える（N+1）。
+        書き出しはページ分けをしないので、500 枚なら 501 回になる。
+        最後に会った日時と最新の要約を、どちらも相関副問い合わせで DB に計算させる。
+
+    selectinload(Card.conversations) を使わない理由（EXP-20）:
+        会話記録を丸ごと読むことになり、数万文字になりうる transcript まで転送される。
+        欲しいのは要約 1 つだけなので、副問い合わせで summary の列だけを取る。
+
+    limit / offset を取らない理由（EXP-06）:
+        書き出しは「全部ほしい」操作なので、その人の名刺をすべて返す。
+    """
+    conditions: list[ColumnElement[bool]] = []
+    if met_from is not None:
+        conditions.append(Conversation.met_at >= met_from)
+    if met_before is not None:
+        conditions.append(Conversation.met_at < met_before)
+
+    last_met_at = _last_met_at_expression(*conditions)
+    stmt = (
+        select(Card, _latest_summary_expression(*conditions))
+        # タグの列（docs/specs/tags.md TAG-29）。selectinload なら名刺の枚数によらず
+        # タグの SELECT は 1 本増えるだけ（TAG-31）
+        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
+        .where(Card.owner_id == owner_id)
+        .order_by(*_card_list_order(last_met_at))
+    )
+    if conditions:
+        stmt = stmt.where(last_met_at.is_not(None))
+    return db.execute(stmt).all()
 
 
 def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
@@ -299,6 +423,7 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         .options(
             selectinload(Card.conversations),
             selectinload(Card.notes),
+            selectinload(Card.tags),
             with_expression(Card.last_met_at, _last_met_at_expression()),
         )
         .where(Card.id == card_id, Card.owner_id == owner_id)
@@ -392,3 +517,56 @@ def set_card_image_key(db: Session, card: Card, image_key: str) -> Card:
     db.commit()
     db.refresh(card)
     return card
+
+
+def start_card_ocr(db: Session, card: Card, job_id: str) -> Card:
+    """OCR のジョブを積む前に、名刺を「待機中」にして、ジョブ ID を記録する（OCR-05）。
+
+    ジョブを積む「前」に記録する理由:
+        積んだ直後に worker がジョブを実行することがある。そのときに名刺の
+        ocr_job_id がまだ古いままだと、ジョブは「自分は最新ではない」と判断して
+        何もせずに終わってしまう。先に記録しておけば、この食い違いが起きない。
+
+    前の下書きを消す理由:
+        撮り直した名刺に、前の画像の下書きを見せないため。
+    """
+    card.ocr_status = "queued"
+    card.ocr_job_id = job_id
+    card.ocr_draft = None
+    db.commit()
+    db.refresh(card)
+    return card
+
+
+def update_card_ocr(
+    db: Session,
+    card_id: int,
+    job_id: str,
+    *,
+    status: str,
+    draft: dict[str, Any] | None = None,
+) -> bool:
+    """名刺の OCR の状態と下書きを、ジョブ ID が最新のときだけ更新する（OCR-07、08）。
+
+    更新できたら True、ジョブ ID が最新でなかった（撮り直された・名刺が消えた）ら False。
+
+    UPDATE ... WHERE ocr_job_id = :job_id の 1 文で行う理由:
+        「名刺を読み込んで、ジョブ ID を比べて、書き込む」と 3 段に分けると、
+        比べてから書き込むまでの間に撮り直しが起きたとき、古い結果で上書きしてしまう。
+        条件付きの UPDATE なら、比べることと書き込むことを DB が 1 度に（不可分に）行う。
+        一致する行が無ければ 0 行の更新になるだけで、何も書き換わらない。
+        rowcount は「条件に一致して更新された行の数」（docs/15-card-ocr.md §7）。
+
+    route ではなく worker から呼ぶ関数なので、持ち主での絞り込みはしない。
+    ジョブを積んだ時点で、API が持ち主を確かめている。
+    """
+    stmt = (
+        update(Card)
+        .where(Card.id == card_id, Card.ocr_job_id == job_id)
+        .values(ocr_status=status, ocr_draft=draft)
+    )
+    result = db.execute(stmt)
+    db.commit()
+    # update() の結果は CursorResult なので rowcount を持つ（mypy には Result として見える）
+    updated: int = result.rowcount  # type: ignore[attr-defined]
+    return updated > 0

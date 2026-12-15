@@ -5,7 +5,7 @@
 | 対象 Issue | #26 文字起こしを要約する |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-15 |
-| 関連 | 学習ドキュメント [15-summary.md](../15-summary.md)、[transcription.md](./transcription.md)（文字起こし）、[jobs.md](./jobs.md)（ジョブキュー）、[conversations.md](./conversations.md)（`summary` 列）、#27（課題の抽出） |
+| 関連 | 学習ドキュメント [18-summary.md](../18-summary.md)、[transcription.md](./transcription.md)（文字起こし）、[jobs.md](./jobs.md)（ジョブキュー）、[conversations.md](./conversations.md)（`summary` 列）、#27（課題の抽出） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。
@@ -77,7 +77,7 @@
 関数は `app.workers.tasks.summarize.summarize_conversation`、引数は会話記録の ID だけ。
 
 - **SUM-12** 文字起こしのジョブが `transcript` を保存したら、要約のジョブを積む（[transcription.md](./transcription.md) と対）。文字起こしを保存しなかったとき（会話記録が無い・手で直されていた など）は積まない。
-- **SUM-13** ジョブの時間の上限は 60 分とする（CPU での生成は遅く、既定の 10 分では足りない。実機の計測は [docs/15-summary.md](../15-summary.md) §7）。
+- **SUM-13** ジョブの時間の上限は 60 分とする（CPU での生成は遅く、既定の 10 分では足りない。実機の計測は [docs/18-summary.md](../18-summary.md) §7）。
 - **SUM-14** ジョブの戻り値に要約の本文を含めない（[jobs.md](./jobs.md) JOB-11）。保存した文字数だけを返す。
 - **SUM-15** 保存するのは `summary` が空のときだけとする（処理中に利用者が手で書いていた場合は残す。`TRN-17` と同じ理由）。
 - **SUM-16** 録音のアップロードでは `transcript` と同時に `summary` も空に戻す（前の要約は前の録音の内容であるため。`TRN-18` と対）。
@@ -94,7 +94,7 @@
 - **SUM-20** 確認の結果をもとに、`SUM-13`（ジョブの上限）と既定のモデル・`SUMMARY_MAX_INPUT_CHARS`
   が妥当かを確かめる。
 
-処理時間は worker を動かす機械によって大きく変わる（CPU のコア数・世代）。計測値は「その構成での目安」として扱う。確認の手順と結果は [docs/15-summary.md](../15-summary.md) §7。
+処理時間は worker を動かす機械によって大きく変わる（CPU のコア数・世代）。計測値は「その構成での目安」として扱う。確認の手順と結果は [docs/18-summary.md](../18-summary.md) §7。
 
 ---
 
