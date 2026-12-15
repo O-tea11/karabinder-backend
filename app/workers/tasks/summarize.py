@@ -29,11 +29,16 @@ logger = logging.getLogger(__name__)
 # このジョブの時間の上限（SUM-13）。
 #
 # 既定は 10 分（app/workers/queue.py の JOB_TIMEOUT_SECONDS）だが、
-# CPU での生成は遅く、長い文字起こしでは足りないことがある。
+# CPU での生成は遅く、長い文字起こしでは足りない。
 #
-# 文字起こし（2 時間）より短くしているのは、要約に渡す量に上限があるため
+# 1 時間にした根拠（実機での計測。docs/15-summary.md §7）:
+#   qwen2.5:3b で、2,500 文字のかたまり 1 つに約 100 秒かかった。
+#   上限いっぱいの 12,000 文字なら 5 分割 + まとめで 10 分前後。
+#   既定を 7b に上げるとその 2〜3 倍になるため、30 分では足りないことがある。
+#
+# 文字起こし（2 時間）より短いのは、要約に渡す量に上限があるため
 # （SUMMARY_MAX_INPUT_CHARS。音声の長さに比例して延びるわけではない）。
-SUMMARIZE_TIMEOUT_SECONDS = 30 * 60
+SUMMARIZE_TIMEOUT_SECONDS = 60 * 60
 
 
 def summarize_conversation(conversation_id: int) -> str:

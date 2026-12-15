@@ -104,6 +104,8 @@ _COMBINE_PROMPT_TEMPLATE = """次は、1 つの会話の文字起こしを分割
 条件:
 - 日本語の箇条書きで、3 行以上 5 行以内
 - 各行は「- 」で始める
+- **どの部分の要点も必ず 1 つ以上反映する**（前半だけにしない）
+- 会話の終わりの方に出てくる「次にすること」を必ず入れる
 - 相手の課題、検討の状況、次にすることを中心に書く
 - 下の要点に無いことは書かない（推測で補わない）
 - 同じ内容が重なっている場合は 1 行にまとめる
@@ -267,8 +269,12 @@ def summarize_transcript(transcript: str, *, settings: Settings | None = None) -
                 num_ctx=_NUM_CTX_PART,
             )
             # 部分ごとの出力も箇条書きに整えてからまとめに渡す。
-            # 前置きが混ざったままだと、まとめの段で前置きまで要約されてしまう
-            parts.append(_clean_part(part))
+            # 前置きが混ざったままだと、まとめの段で前置きまで要約されてしまう。
+            #
+            # 「◯/◯ の要点」という見出しを付ける理由:
+            #   見出しが無いと、まとめの段でどこまでが 1 つの部分か分からず、
+            #   前半の要点だけを採用して後半を落とすことがあった（実機で確認）
+            parts.append(f"【{index}/{len(chunks)} の要点】\n{_clean_part(part)}")
         logger.info("部分の要点をまとめています（%d 個）", len(parts))
         content = _chat(
             _COMBINE_PROMPT_TEMPLATE.format(parts="\n".join(parts)),

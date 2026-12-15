@@ -195,10 +195,10 @@ uv run python -m scripts.measure_transcription <音声ファイル>
 **初回だけ、モデルの取得が必要です。**（取得しないと要約のジョブは失敗します）
 
 ```bash
-docker compose exec ollama ollama pull qwen2.5:3b
+docker compose exec ollama ollama pull qwen2.5:7b
 ```
 
-モデルを替える場合は、`.env` の `SUMMARY_MODEL` を設定したうえで、そのモデル名で `ollama pull` します。CPU で動かすので、大きいモデルほど待ち時間が延びます（既定は約 2 GB の 3B）。
+モデルを替える場合は、`.env` の `SUMMARY_MODEL` を設定したうえで、そのモデル名で `ollama pull` します。CPU で動かすので、大きいモデルほど待ち時間が延びます（既定は約 4.7 GB の 7B。遅すぎる場合は `qwen2.5:3b` に下げられますが、要約から後半の内容が落ちやすくなります）。
 
 要約は「もっともらしいが事実と違う」という壊れ方をするため、**文字起こしと見比べて確かめる**手順を [docs/15-summary.md](docs/15-summary.md) §7 に置いています。仕組みと選定の理由も同じドキュメントにあります。
 
