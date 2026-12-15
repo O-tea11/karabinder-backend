@@ -9,6 +9,7 @@
 | jobs.py | /jobs (ジョブの状態) |
 | conversations.py | 会話記録 (/cards/{id}/conversations と /conversations/{id}) |
 | notes.py | メモ (/cards/{id}/notes と /notes/{id}) |
+| exports.py | 書き出し (/exports/cards.csv) |
 
 各ファイルで APIRouter を作り、このファイルの api_router にまとめて登録する。
 
@@ -26,7 +27,7 @@ URL の変更が 1 箇所で済む。tags は /docs 上でエンドポイント�
 
 from fastapi import APIRouter
 
-from app.api.routes import auth, cards, conversations, health, jobs, notes, users
+from app.api.routes import auth, cards, conversations, exports, health, jobs, notes, users
 
 # アプリ全体のルーター。各ファイルのルーターをここに集約する。
 api_router = APIRouter()
@@ -37,3 +38,4 @@ api_router.include_router(users.router)
 api_router.include_router(jobs.router)
 api_router.include_router(conversations.router)
 api_router.include_router(notes.router)
+api_router.include_router(exports.router)
