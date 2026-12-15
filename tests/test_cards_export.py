@@ -37,6 +37,7 @@ HEADER = [
     "電話番号",
     "メールアドレス",
     "業界",
+    "タグ",
     "最後に会った日時",
     "最新の会話の要約",
     "登録日時",
@@ -161,6 +162,7 @@ def test_export_card_fields(auth_client: TestClient) -> None:
         "電話番号": "03-1234-5678",
         "メールアドレス": "yamada@example.com",
         "業界": "製造業",
+        "タグ": "",
         "最後に会った日時": "",
         "最新の会話の要約": "",
     }
@@ -544,3 +546,54 @@ def test_period_select_count_does_not_grow(auth_client: TestClient) -> None:
 
     assert len(five) == len(one)
     assert len(_export_rows(auth_client, **period)) == 5
+
+
+# ======================================================= タグ（docs/specs/tags.md T-21・T-22）
+
+
+def _attach_tag(client: TestClient, card_id: int, name: str) -> None:
+    response = client.post(f"/cards/{card_id}/tags", json={"name": name})
+    assert response.status_code == 201, response.text
+
+
+def test_export_tags_column(auth_client: TestClient) -> None:
+    """T-21: タグの列が業界の次にあり、名前の順に 、 でつながること（TAG-28, TAG-29）。
+
+    タグが無ければ空の欄。並びは文字コード順（大文字が小文字より先）。
+    """
+    tagged = _create_card(auth_client, "山田太郎", industry="製造業")
+    untagged = _create_card(auth_client, "佐藤花子")
+    for name in ["見込み顧客", "b-tag", "展示会A", "B-tag"]:
+        _attach_tag(auth_client, tagged, name)
+
+    by_id = {row["ID"]: row for row in _export_rows(auth_client)}
+
+    assert HEADER.index("タグ") == HEADER.index("業界") + 1
+    assert by_id[str(tagged)]["タグ"] == "、".join(
+        sorted(["見込み顧客", "b-tag", "展示会A", "B-tag"])
+    )
+    assert by_id[str(untagged)]["タグ"] == ""
+
+
+def test_export_tags_column_escapes_formulas(auth_client: TestClient) -> None:
+    """T-21: つないだ後のタグの値にも、数式の打ち消しがかかること（TAG-30）。"""
+    card_id = _create_card(auth_client, "山田太郎")
+    _attach_tag(auth_client, card_id, "=1+1")
+
+    [row] = _export_rows(auth_client)
+
+    assert row["タグ"] == "'=1+1"
+
+
+def test_export_tags_select_count_does_not_grow(auth_client: TestClient) -> None:
+    """T-22: タグを付けた名刺が 1 枚でも 5 枚でも、SELECT の数が変わらないこと（TAG-31）。"""
+    first = _create_card(auth_client, "1 枚目")
+    _attach_tag(auth_client, first, "展示会A")
+    one = _export_selects(auth_client)
+
+    for i in range(4):
+        card_id = _create_card(auth_client, f"{i + 2} 枚目")
+        _attach_tag(auth_client, card_id, f"タグ{i}")
+    five = _export_selects(auth_client)
+
+    assert len(five) == len(one)

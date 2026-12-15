@@ -26,6 +26,7 @@ HEADER: tuple[str, ...] = (
     "電話番号",
     "メールアドレス",
     "業界",
+    "タグ",
     "最後に会った日時",
     "最新の会話の要約",
     "登録日時",
@@ -111,6 +112,10 @@ def _row(card: Card, latest_summary: str | None) -> list[str]:
         _text(card.phone),
         _text(card.email),
         _text(card.industry),
+        # 名刺に付いたタグを名前の順に 、 でつなぐ（docs/specs/tags.md TAG-29）。
+        # タグ 1 つにつき 1 列にしないのは、タグの数が名刺ごとに違い、列の数が決まらないため。
+        # 数式の打ち消しは、つないだ後の値にかける（TAG-30。先頭のタグが = で始まる場合）
+        _text("、".join(tag.name for tag in card.tags)),
         _format_datetime(card.last_met_at),
         _text(latest_summary),
         _format_datetime(card.created_at),
