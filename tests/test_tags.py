@@ -504,3 +504,177 @@ def test_tags_in_openapi(auth_client: TestClient) -> None:
     assert set(components["TagRead"]["properties"]) == {"id", "name"}
     tag_param = {p["name"]: p for p in schema["paths"]["/cards"]["get"]["parameters"]}["tag"]
     assert tag_param["required"] is False
+
+
+# ================================================================ 名前の変更（T-23〜T-27）
+
+
+def _rename(client: TestClient, tag_id: int, name: str) -> Any:
+    return client.patch(f"/tags/{tag_id}", json={"name": name})
+
+
+def test_rename_tag(auth_client: TestClient) -> None:
+    """T-23: 名前を変えると 200 で id はそのまま、付いていた名刺すべてで新しい名前になること。
+
+    TAG-32, TAG-34。古い名前では絞り込めなくなる。
+    """
+    yamada = _create_card(auth_client, "山田太郎")
+    sato = _create_card(auth_client, "佐藤花子")
+    tag = _attach(auth_client, yamada, "展示会A")
+    _attach(auth_client, sato, "展示会A")
+
+    response = _rename(auth_client, tag["id"], "2026 秋 展示会A")
+
+    assert response.status_code == 200
+    assert response.json() == {"id": tag["id"], "name": "2026 秋 展示会A"}
+    assert _card_tags(auth_client, yamada) == ["2026 秋 展示会A"]
+    assert _card_tags(auth_client, sato) == ["2026 秋 展示会A"]
+    assert sorted(_listed_ids(auth_client, tag="2026 秋 展示会A")) == sorted([yamada, sato])
+    assert _listed_ids(auth_client, tag="展示会A") == []
+    assert _my_tags(auth_client) == ["2026 秋 展示会A"]
+
+
+@pytest.mark.parametrize("name", ["", "   ", "　", "あ" * 51])
+def test_rename_rejects_invalid_name(auth_client: TestClient, name: str) -> None:
+    """T-24: 名前の変更でも、空・空白だけ・51 文字以上は 422 になること（TAG-33）。"""
+    card_id = _create_card(auth_client, "山田太郎")
+    tag = _attach(auth_client, card_id, "展示会A")
+
+    response = _rename(auth_client, tag["id"], name)
+
+    assert response.status_code == 422
+    assert _my_tags(auth_client) == ["展示会A"]
+
+
+def test_rename_normalizes_and_requires_name(auth_client: TestClient) -> None:
+    """T-24: 名前の変更でも正規化され、name が無ければ 422 になること（TAG-33）。"""
+    card_id = _create_card(auth_client, "山田太郎")
+    tag = _attach(auth_client, card_id, "展示会A")
+
+    normalized = _rename(auth_client, tag["id"], "  ＶＩＰ  ")
+    missing = auth_client.patch(f"/tags/{tag['id']}", json={})
+
+    assert normalized.json()["name"] == "VIP"
+    assert missing.status_code == 422
+
+
+@pytest.mark.parametrize("new_name", ["見込み顧客", " 見込み顧客 "])
+def test_rename_to_existing_name_conflicts(auth_client: TestClient, new_name: str) -> None:
+    """T-25: 自分の別のタグと同じ名前には 409 で、名前も付与も変わらないこと（TAG-35）。
+
+    2 つのタグをまとめると、利用者の気付かないうちに合わさって取り消せないので、断る。
+    """
+    card_id = _create_card(auth_client, "山田太郎")
+    exhibition = _attach(auth_client, card_id, "展示会A")
+    _attach(auth_client, card_id, "見込み顧客")
+
+    response = _rename(auth_client, exhibition["id"], new_name)
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "同じ名前のタグがすでにあります"}
+    assert _card_tags(auth_client, card_id) == ["展示会A", "見込み顧客"]
+    assert _my_tags(auth_client) == ["展示会A", "見込み顧客"]
+
+
+def test_rename_to_same_name_is_ok(auth_client: TestClient) -> None:
+    """T-26: 今と同じ名前（正規化すると同じ）への変更は 200 になること（TAG-36）。
+
+    自分自身と同じ名前を「すでにある名前」として 409 にしない。
+    """
+    card_id = _create_card(auth_client, "山田太郎")
+    tag = _attach(auth_client, card_id, "VIP")
+
+    response = _rename(auth_client, tag["id"], "ＶＩＰ")
+
+    assert response.status_code == 200
+    assert response.json() == tag
+
+
+def test_rename_conflict_from_db_is_409(
+    auth_client: TestClient, logged_in_user: LoggedInUser, db_session: Session
+) -> None:
+    """T-27: 一意制約の違反が起きても、500 ではなく 409 になること（TAG-37）。
+
+    API を通さずに同じ名前のタグを DB に入れておく。409 が「アプリが先に確かめた結果」
+    ではなく、DB の一意制約の違反を捕まえた結果でも返ることを確かめる。
+    違反を捕まえずに commit だけする実装では、ここで 500 になる。
+    """
+    card_id = _create_card(auth_client, "山田太郎")
+    tag = _attach(auth_client, card_id, "展示会A")
+    db_session.add(Tag(owner_id=logged_in_user.id, name="見込み顧客"))
+    db_session.commit()
+
+    response = _rename(auth_client, tag["id"], "見込み顧客")
+
+    assert response.status_code == 409
+    assert _card_tags(auth_client, card_id) == ["展示会A"]
+
+
+# ================================================================ 削除（T-28）
+
+
+def test_delete_tag(auth_client: TestClient) -> None:
+    """T-28: タグを削除すると 204 で、付いていた名刺から外れ、名刺は残ること（TAG-39〜TAG-41）。"""
+    yamada = _create_card(auth_client, "山田太郎")
+    sato = _create_card(auth_client, "佐藤花子")
+    tag = _attach(auth_client, yamada, "展示会A")
+    _attach(auth_client, sato, "展示会A")
+    _attach(auth_client, yamada, "見込み顧客")
+
+    response = auth_client.delete(f"/tags/{tag['id']}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert _card_tags(auth_client, yamada) == ["見込み顧客"]
+    assert _card_tags(auth_client, sato) == []
+    assert _my_tags(auth_client) == ["見込み顧客"]
+    assert _listed_ids(auth_client, tag="展示会A") == []
+
+    again = auth_client.delete(f"/tags/{tag['id']}")
+    assert again.status_code == 404
+    assert again.json() == {"detail": f"タグが見つかりません (id={tag['id']})"}
+
+
+# ================================================================ 持ち主・ログイン（T-29・T-30）
+
+
+def test_cannot_rename_or_delete_other_users_tag(
+    client: TestClient, auth_client: TestClient, other: LoggedInUser
+) -> None:
+    """T-29: 他のユーザーのタグ・存在しないタグの変更と削除は 404 で、内容は変わらないこと。
+
+    TAG-38, TAG-41
+    """
+    theirs = _create_card(client, "他人の名刺", headers=other.headers)
+    their_tag = client.post(
+        f"/cards/{theirs}/tags", json={"name": "展示会A"}, headers=other.headers
+    ).json()
+    not_found = {"detail": f"タグが見つかりません (id={their_tag['id']})"}
+
+    renamed = _rename(auth_client, their_tag["id"], "乗っ取り")
+    deleted = auth_client.delete(f"/tags/{their_tag['id']}")
+    missing_rename = _rename(auth_client, 999999, "名前")
+    missing_delete = auth_client.delete("/tags/999999")
+
+    assert (renamed.status_code, renamed.json()) == (404, not_found)
+    assert (deleted.status_code, deleted.json()) == (404, not_found)
+    assert missing_rename.status_code == 404
+    assert missing_delete.status_code == 404
+    assert client.get("/tags", headers=other.headers).json() == [their_tag]
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_rename_and_delete_require_login(client: TestClient, method: str) -> None:
+    """T-30: 変更と削除も、未ログインでは 401 になること（§3）。"""
+    response = client.request(method, "/tags/1", json={"name": "展示会A"})
+
+    assert response.status_code == 401
+
+
+def test_rename_and_delete_in_openapi(auth_client: TestClient) -> None:
+    """T-30: 変更と削除が OpenAPI に載ること。"""
+    schema = auth_client.get("/openapi.json").json()
+
+    operations = schema["paths"]["/tags/{tag_id}"]
+    assert {"patch", "delete"} <= set(operations)
+    assert "409" in operations["patch"]["responses"]

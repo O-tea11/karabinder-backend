@@ -9,10 +9,77 @@ from collections.abc import Sequence
 
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
 from app.models.tag import CardTag, Tag
+
+
+class TagNameConflictError(Exception):
+    """自分の別のタグに同じ名前があるため、名前を変えられない（TAG-35）。
+
+    HTTP の 409 にするのは route の仕事なので、crud は HTTPException を投げずに
+    この例外で知らせる（get_card が 404 を投げない理由と同じ）。
+    """
+
+
+def get_tag(db: Session, tag_id: int, *, owner_id: int) -> Tag | None:
+    """owner_id のユーザーのタグを 1 つ取得する。無い・他のユーザーのタグなら None。
+
+    持ち主を SQL の条件に入れる理由は get_card と同じ（docs/09-authorization.md §3）。
+    他のユーザーのタグは「存在しない」のと同じ結果になる（TAG-38, TAG-41）。
+    """
+    return db.scalars(select(Tag).where(Tag.id == tag_id, Tag.owner_id == owner_id)).one_or_none()
+
+
+def rename_tag(db: Session, tag: Tag, name: str) -> Tag:
+    """タグの名前を変える。自分の別のタグに同じ名前があれば TagNameConflictError（TAG-32〜37）。
+
+    name は正規化した後の値を受け取る（app/schemas/tag.py の TagUpdate が正規化する）。
+
+    「同じ名前があるか」を先に SELECT で確かめない理由（TAG-37）:
+        確かめてから UPDATE するまでの間に、別のリクエストが同じ名前のタグを
+        作るかもしれない（attach_tag の「探してから作る」と同じ問題）。
+        一意制約（owner_id, name）に任せ、違反（IntegrityError）を 409 に変える。
+        確かめる処理を足しても、この例外の扱いは結局要るので、1 つにまとめる。
+
+    名前が今と同じなら何もしない理由（TAG-36）:
+        自分自身と同じ名前は「すでにある名前」ではない。UPDATE しても一意制約には
+        ぶつからないが、updated_at のような列を足したときに無駄な更新にならないよう、先に返す。
+
+    付いていた名刺のタグの名前が変わる仕組み（TAG-34）:
+        card_tags は tag_id でつないでいるので、tags の行の name を 1 か所変えれば、
+        そのタグが付いたすべての名刺で新しい名前になる。名刺の側は書き換えない。
+    """
+    if tag.name == name:
+        return tag
+    tag.name = name
+    try:
+        db.commit()
+    except IntegrityError:
+        # commit に失敗したトランザクションはそのままでは使えないので、巻き戻す
+        db.rollback()
+        raise TagNameConflictError from None
+    db.refresh(tag)
+    return tag
+
+
+def delete_tag(db: Session, tag: Tag) -> None:
+    """タグを削除する。付いていた名刺からも外れ、名刺は残る（TAG-39〜TAG-41）。
+
+    card_tags の行は、外部キーの ON DELETE CASCADE で DB が消す（TAG-40）。
+    SQLAlchemy に中間テーブルの行を 1 行ずつ消させないので、何枚の名刺に
+    付いていても DELETE は 1 本で済む。
+
+    expire_all を呼ぶ理由:
+        このセッションで読み込み済みの名刺の card.tags には、消したタグが残っている
+        （DB の CASCADE は SQLAlchemy から見えず、セッションは expire_on_commit=False）。
+        どの名刺に付いていたかを探すより、読み込み済みのものをすべて捨てる方が確実。
+    """
+    db.delete(tag)
+    db.commit()
+    db.expire_all()
 
 
 def list_tags(db: Session, *, owner_id: int) -> Sequence[Tag]:

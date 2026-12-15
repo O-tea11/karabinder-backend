@@ -1,6 +1,7 @@
 """タグ（tags）の API 入出力スキーマ（docs/specs/tags.md §2.3・§3）。
 
     TagAttach  名刺にタグを付けるときの入力（POST /cards/{card_id}/tags）
+    TagUpdate  タグの名前を変えるときの入力（PATCH /tags/{tag_id}）
     TagRead    出力
 
 TagCreate ではなく TagAttach という名前にしている理由:
@@ -35,8 +36,12 @@ def normalize_tag_name(name: str) -> str:
     return unicodedata.normalize("NFKC", name).strip()
 
 
-class TagAttach(BaseModel):
-    """POST /cards/{card_id}/tags で受け取る入力。"""
+class _TagNameInput(BaseModel):
+    """タグの名前を受け取る入力に共通する部分。名前の正規化と検証を 1 か所にまとめる。
+
+    付けるとき（TagAttach）と名前を変えるとき（TagUpdate）で、正規化や長さの決まりが
+    食い違うと、「付けられない名前に変えられる」ことが起きる（TAG-33）。
+    """
 
     # 長さの検証は、正規化した後の名前に対して validator で行う（TAG-08）。
     # Field の max_length は正規化する前の文字数で比べるので、
@@ -54,6 +59,19 @@ class TagAttach(BaseModel):
         if len(normalized) > TAG_NAME_MAX_LENGTH:
             raise ValueError(f"タグの名前は {TAG_NAME_MAX_LENGTH} 文字以内にしてください")
         return normalized
+
+
+class TagAttach(_TagNameInput):
+    """POST /cards/{card_id}/tags で受け取る入力。"""
+
+
+class TagUpdate(_TagNameInput):
+    """PATCH /tags/{tag_id} で受け取る入力。
+
+    名前を必須にしている理由（他の Update と違って全項目が任意ではない理由）:
+        タグが持つ項目は名前だけなので、「送られた項目だけを更新する」と、
+        空の本文（{}）は何もしない要求になる。意味の無い要求は 422 で知らせる。
+    """
 
 
 class TagRead(BaseModel):
