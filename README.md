@@ -154,6 +154,8 @@ uv run fastapi dev app/main.py
 名刺の API（`/cards`）はログインが必要で、ログイン中のユーザーの名刺だけを扱います。
 `/docs` で試すときは、`POST /auth/register` でユーザーを作り、右上の **Authorize** ボタンからそのメールアドレスとパスワードでログインしてください。
 
+名刺は `GET /exports/cards.csv` で CSV に書き出せます（最後に会った日時と最新の会話の要約を含みます）。BOM 付きの UTF-8 なので、Excel で開いても文字化けしません。応答は JSON ではないので、フロントからは `fetch` の `blob()` などで受け取ります。仕組みは [docs/16-csv-export.md](docs/16-csv-export.md) を参照してください。
+
 ### 6. worker を起動する（ジョブを動かすとき）
 
 OCR や文字起こしのような時間のかかる処理は、API とは別のプロセス（worker）が実行します。

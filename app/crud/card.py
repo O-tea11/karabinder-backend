@@ -225,17 +225,76 @@ def list_cards(
     # nullslast() が必要な理由:
     #   PostgreSQL は降順のとき NULL を先に置く（NULLS FIRST が既定）。
     #   指定しないと、会話記録が 1 件も無い名刺が一覧の先頭に並んでしまう。
-    stmt = (
-        stmt.order_by(
-            last_met_at.desc().nullslast(),
-            Card.created_at.desc(),
-            Card.id.desc(),
-        )
-        .limit(limit)
-        .offset(offset)
-    )
+    stmt = stmt.order_by(*_card_list_order(last_met_at)).limit(limit).offset(offset)
 
     return db.scalars(stmt).all()
+
+
+def _card_list_order(last_met_at: ScalarSelect[datetime]) -> tuple[Any, ...]:
+    """一覧の並び順（CARD-17）。書き出し（list_cards_for_export）でも同じ順にする（EXP-15）。
+
+    2 か所に同じ order_by を書くと、片方だけ直して一覧と CSV の並びが
+    食い違うことがあるので、1 か所にまとめる。各項目の意味は list_cards のコメントを参照。
+    """
+    return (
+        last_met_at.desc().nullslast(),
+        Card.created_at.desc(),
+        Card.id.desc(),
+    )
+
+
+def _latest_summary_expression() -> ScalarSelect[str | None]:
+    """名刺ごとの「最新の会話記録の要約」を求める副問い合わせ（EXP-13）。
+
+    最大値のような集計ではなく「最新の 1 件の値」なので、max ではなく
+    ORDER BY ... LIMIT 1 で取る。
+
+            (SELECT conversations.summary FROM conversations
+             WHERE conversations.card_id = cards.id
+             ORDER BY met_at DESC, id DESC LIMIT 1)
+
+    並べ方を Card.conversations の order_by（met_at の降順、同じなら id の降順）と
+    揃えている理由:
+        名刺の詳細で一番上に見える会話記録の要約と、CSV の要約が一致するようにするため。
+
+    最新の会話記録の summary が NULL なら、古い会話記録の要約では埋めずに NULL を返す。
+    WHERE summary IS NOT NULL を足すと「最新の会話の要約」の欄に古い会話の内容が入り、
+    読む人が取り違える（docs/16-csv-export.md §6.1）。
+    """
+    return (
+        select(Conversation.summary)
+        .where(Conversation.card_id == Card.id)
+        .order_by(Conversation.met_at.desc(), Conversation.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def list_cards_for_export(db: Session, *, owner_id: int) -> Sequence[tuple[Card, str | None]]:
+    """CSV の書き出し用に、owner_id のユーザーの名刺すべてと最新の要約を取得する。
+
+    戻り値は (名刺, 最新の会話記録の要約) の組の並び。名刺の last_met_at も入っている。
+
+    1 本の SELECT で取る理由（EXP-19）:
+        名刺ごとに card.conversations を読むと、枚数ぶん問い合わせが増える（N+1）。
+        書き出しはページ分けをしないので、500 枚なら 501 回になる。
+        最後に会った日時と最新の要約を、どちらも相関副問い合わせで DB に計算させる。
+
+    selectinload(Card.conversations) を使わない理由（EXP-20）:
+        会話記録を丸ごと読むことになり、数万文字になりうる transcript まで転送される。
+        欲しいのは要約 1 つだけなので、副問い合わせで summary の列だけを取る。
+
+    limit / offset を取らない理由（EXP-06）:
+        書き出しは「全部ほしい」操作なので、その人の名刺をすべて返す。
+    """
+    last_met_at = _last_met_at_expression()
+    stmt = (
+        select(Card, _latest_summary_expression())
+        .options(with_expression(Card.last_met_at, last_met_at))
+        .where(Card.owner_id == owner_id)
+        .order_by(*_card_list_order(last_met_at))
+    )
+    return db.execute(stmt).all()
 
 
 def get_card(db: Session, card_id: int, *, owner_id: int) -> Card | None:
