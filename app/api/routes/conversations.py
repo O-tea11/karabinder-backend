@@ -294,6 +294,7 @@ def upload_conversation_audio(
         job = enqueue(
             transcribe_conversation,
             updated.id,
+            user.id,
             user_id=user.id,
             timeout=TRANSCRIBE_TIMEOUT_SECONDS,
             queue=queue,

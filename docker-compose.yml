@@ -98,8 +98,36 @@ services:
       timeout: 5s
       retries: 10
 
+  ollama:
+    # 要約（#26）に使うローカル LLM の実行環境。仕様は docs/specs/summary.md §3、
+    # 選定理由は docs/15-summary.md §2。
+    # テキストを外部の API に送らないため、LLM も自分たちの機械で動かす。
+    # 版を固定する理由は storage と同じ（開発者ごと・CI で同じものを使う）
+    image: ollama/ollama:0.40.22
+
+    restart: unless-stopped
+
+    ports:
+      # ホスト側 11434 → コンテナ側 11434（.env の OLLAMA_URL の既定値）。
+      # ローカル専用で、ホストの外には公開しない前提
+      - "11434:11434"
+
+    volumes:
+      # モデルの重み（数 GB）を置く。コンテナを作り直しても取得し直さずに済む。
+      # 名前付き volume にする理由は db と同じ
+      - ollamadata:/root/.ollama
+
+    healthcheck:
+      # Ollama が HTTP を受け付けられる状態かを確認する。
+      # イメージに curl が入っていないため、ollama のコマンド自体で確かめる
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
 volumes:
   pgdata:
   storagedata:
   redisdata:
+  ollamadata:
 

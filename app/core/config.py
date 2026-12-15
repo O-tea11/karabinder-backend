@@ -146,6 +146,26 @@ class Settings(BaseSettings):
     # 空にすると自動判定になるが、短い音声や雑音で外すことがあるため既定では指定する
     transcription_language: str = "ja"
 
+    # ---- 要約（Ollama のローカル LLM）。仕様は docs/specs/summary.md §3 ----
+    #
+    # 文字起こしと同じ理由で、テキストも外部の API に送らない（SUM-01）。
+    # 会話の中身は第三者の個人情報を含むため、送り先を増やさない。
+
+    # Ollama の接続先。docker compose で同じ機械に立てたものを指す。
+    # 外部の事業者のホストは設定しない（設定できてしまうが、運用でそうしない。SUM-04）
+    ollama_url: str = "http://localhost:11434"
+    # 要約に使うモデル。CPU で動かすので小さいものを既定にする（SUM-05）。
+    # 思考過程を出すモデル（thinking）は、CPU では生成が長くなるので既定にしない
+    summary_model: str = "qwen2.5:3b"
+    # モデルに渡す文字起こしの上限（文字数）。
+    # 小さいモデルは一度に読める量（コンテキスト長）が限られるため、
+    # 超える分は中間を省く（SUM-10）
+    summary_max_input_chars: int = 4000
+    # Ollama への 1 回のリクエストの上限（秒）。
+    # CPU での生成は遅いので長めにするが、ジョブの上限（30 分）より短くする。
+    # ここが無いと、Ollama が応答しなくなったときにジョブが固まったままになる
+    summary_request_timeout_seconds: int = 600
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。

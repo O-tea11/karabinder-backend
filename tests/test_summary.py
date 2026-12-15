@@ -1,0 +1,295 @@
+"""文字起こしの要約（Issue #26）のテスト。
+
+仕様書 docs/specs/summary.md §7 の受け入れ条件に対応する。
+
+本物の LLM を呼ばない理由（SUM-21）:
+    モデルは数 GB あり、CPU では 1 回の生成に数十秒〜数分かかる。
+    CI で毎回動かすものではない。また、生成される文章は毎回少しずつ違うので、
+    「何が返るか」を確かめるテストにならない。
+
+    そこで、確かめたいことを 2 つに分ける。
+        (1) LLM を呼ぶ部分 … app/core/summarize.py に閉じている。
+            ここは差し替える（本物で動くことは手で 1 回確かめる。SUM-23）
+        (2) 前後のつなぎ（文字起こしを読む → 要約する → summary に保存する）と、
+            出力の整え方 … ここを本物の DB・Redis で確かめる
+
+    出力の整え方（SUM-09・SUM-10）は LLM を必要としないので、
+    関数だけを直接呼んで確かめる（SUM-22）。
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.summarize import (
+    ELLIPSIS,
+    MAX_BULLETS,
+    SummarizationError,
+    extract_bullets,
+    summarize_transcript,
+    trim_transcript,
+)
+from app.models.conversation import Conversation
+from app.workers.tasks import summarize as summarize_task
+
+MET_AT = "2026-12-08T10:30:00+09:00"
+TRANSCRIPT = "在庫管理のやり方を見直したいとのことでした。来週、見積もりをお送りします。"
+FAKE_SUMMARY = (
+    "- 相手の課題: 在庫管理のやり方を見直したい\n- 次にすること: 来週までに見積もりを送る"
+)
+
+
+@pytest.fixture
+def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ジョブが開く DB セッションを、テストのセッションに差し替える。
+
+    理由は tests/test_transcription.py の同名のフィクスチャと同じ
+    （worker は FastAPI の依存関係ではなく SessionLocal で自分でセッションを開くので、
+    コミットしていないテストのデータが見えない）。
+    """
+
+    @contextmanager
+    def session_factory() -> Iterator[Session]:
+        yield db_session
+
+    monkeypatch.setattr(summarize_task, "SessionLocal", session_factory)
+
+
+@pytest.fixture
+def fake_summarizer(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """要約の生成を、決まった文字列を返すものに差し替える（SUM-21）。
+
+    差し替える先を app.workers.tasks.summarize.summarize_transcript にしている理由:
+        `from app.core.summarize import summarize_transcript` で取り込んだ名前は、
+        取り込んだ側（このジョブのモジュール）に束縛される。
+        app.core.summarize の側を差し替えても、ジョブは古い参照を呼び続ける。
+
+    返り値には、渡された文字起こしを記録する。
+    ジョブが「DB から読んだ文字起こしを渡している」ことを確かめるために使う。
+    """
+    received: list[str] = []
+
+    def fake(transcript: str, *, settings: Settings | None = None) -> str:
+        received.append(transcript)
+        return FAKE_SUMMARY
+
+    monkeypatch.setattr(summarize_task, "summarize_transcript", fake)
+    return received
+
+
+def _create_conversation(client: TestClient, **extra: object) -> int:
+    card = client.post("/cards", json={"name": "山田太郎"})
+    assert card.status_code == 201, card.text
+    created = client.post(
+        f"/cards/{card.json()['id']}/conversations", json={"met_at": MET_AT, **extra}
+    )
+    assert created.status_code == 201, created.text
+    conversation_id: int = created.json()["id"]
+    return conversation_id
+
+
+# ================================================================ 出力の整え方（LLM 不要）
+
+
+def test_extract_bullets_drops_the_preamble_and_extra_lines() -> None:
+    """前置きと 6 行目以降を捨て、箇条書きだけを残すこと（SUM-09、T-08）。
+
+    小さいモデルは指示に完全には従わない。
+    「以下が要約です」を付けたり、6 行以上書いたり、「・」で始めたりする。
+    """
+    output = """以下が要約です。
+
+- 1 行目
+・2 行目
+* 3 行目
+- 4 行目
+- 5 行目
+- 6 行目（上限を超える）
+
+以上です。"""
+
+    result = extract_bullets(output)
+
+    lines = result.splitlines()
+    assert len(lines) == MAX_BULLETS
+    assert lines[0] == "- 1 行目"
+    # 「・」「*」で始まる行も箇条書きとして扱い、"- " に揃える
+    assert lines[1] == "- 2 行目"
+    assert lines[2] == "- 3 行目"
+    assert "以下が要約です。" not in result
+    assert "6 行目" not in result
+
+
+def test_extract_bullets_falls_back_when_there_is_no_bullet() -> None:
+    """箇条書きが 1 行も無い出力でも、空にならないこと（SUM-09、T-09）。
+
+    整形できないからといって空にすると、
+    「要約が無い」のか「整形に失敗した」のかを後から区別できない。
+    """
+    output = "在庫管理の見直しについて話した。\n\n来週、見積もりを送る。"
+
+    result = extract_bullets(output)
+
+    assert result == "在庫管理の見直しについて話した。\n来週、見積もりを送る。"
+
+
+def test_trim_transcript_keeps_both_ends() -> None:
+    """長い文字起こしは中間を省き、先頭と末尾を残すこと（SUM-10、T-10）。
+
+    商談では、相手の課題は前半に、次にすることは後半に出やすい。
+    """
+    transcript = "あ" * 500 + "い" * 500 + "う" * 500
+
+    result = trim_transcript(transcript, 300)
+
+    assert ELLIPSIS in result
+    assert result.startswith("あ")
+    assert result.endswith("う")
+    # 省いた印の分を除くと、指定した長さに収まっている
+    assert len(result) - len(ELLIPSIS) == 300
+
+
+def test_trim_transcript_keeps_short_text_as_is() -> None:
+    """上限に収まる文字起こしは、そのまま渡すこと（SUM-10）。"""
+    assert trim_transcript(TRANSCRIPT, 4000) == TRANSCRIPT
+
+
+# ================================================================ ジョブ本体
+
+
+def test_job_saves_summary(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_summarizer: list[str],
+) -> None:
+    """ジョブが文字起こしを読み、要約を summary に保存すること（SUM-02、T-01）。"""
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+
+    result = summarize_task.summarize_conversation(conversation_id)
+
+    assert "文字" in result
+    assert fake_summarizer == [TRANSCRIPT], "DB から読んだ文字起こしが渡されていない"
+
+    db_session.expire_all()
+    conversation = db_session.get(Conversation, conversation_id)
+    assert conversation is not None
+    assert conversation.summary == FAKE_SUMMARY
+
+
+def test_job_result_does_not_contain_the_summary(
+    auth_client: TestClient, worker_session: None, fake_summarizer: list[str]
+) -> None:
+    """ジョブの戻り値に要約の本文を含めないこと（SUM-14、T-02）。
+
+    戻り値は Redis に結果として残るため、会話の内容を置く場所を増やさない。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+
+    result = summarize_task.summarize_conversation(conversation_id)
+
+    assert FAKE_SUMMARY not in result
+
+
+def test_job_does_nothing_for_missing_conversation(
+    worker_session: None, fake_summarizer: list[str]
+) -> None:
+    """会話記録が無い場合は、何もせずに終わること（SUM-17、T-03）。"""
+    result = summarize_task.summarize_conversation(999999)
+
+    assert result == "会話記録が見つかりません"
+    assert fake_summarizer == []
+
+
+def test_job_does_nothing_without_transcript(
+    auth_client: TestClient, worker_session: None, fake_summarizer: list[str]
+) -> None:
+    """文字起こしが無い場合も、何もせずに終わること（SUM-17、T-03）。"""
+    conversation_id = _create_conversation(auth_client)
+
+    result = summarize_task.summarize_conversation(conversation_id)
+
+    assert result == "文字起こしがありません"
+    assert fake_summarizer == []
+
+
+def test_job_does_not_overwrite_a_written_summary(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_summarizer: list[str],
+) -> None:
+    """生成の最中に手で書かれた summary を上書きしないこと（SUM-15、T-06）。
+
+    summary は PATCH /conversations/{id} で編集できる項目で、
+    CPU での生成には数十秒〜数分かかる。無条件に代入すると、
+    その間に書かれた内容が警告も履歴もなく消える（#25 のセルフレビューと同じ形）。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+    written = "手で書いた要約（消えてはいけない）"
+    edited = auth_client.patch(f"/conversations/{conversation_id}", json={"summary": written})
+    assert edited.status_code == 200, edited.text
+
+    result = summarize_task.summarize_conversation(conversation_id)
+
+    assert "保存しません" in result
+    db_session.expire_all()
+    conversation = db_session.get(Conversation, conversation_id)
+    assert conversation is not None
+    assert conversation.summary == written
+
+
+def test_job_fails_when_ollama_is_unreachable(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ollama に接続できないときは、ジョブを失敗させること（SUM-18、T-11）。
+
+    黙って空の要約を保存すると、「要約できなかった」ことに気づけない。
+    失敗（failed）にしておけば、Ollama を起動してから積み直せる。
+
+    ここだけは本物の HTTP を試す（差し替えない）。
+    繋がらないことを確かめたいので、何も待ち受けていないポートに向ける。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+    broken = Settings(ollama_url="http://127.0.0.1:9", storage_secret_key="x" * 32)
+    monkeypatch.setattr(summarize_task, "get_settings", lambda: broken)
+
+    with pytest.raises(SummarizationError, match="接続できません"):
+        summarize_task.summarize_conversation(conversation_id)
+
+
+def test_summarize_transcript_reports_an_unreachable_ollama() -> None:
+    """要約の層が、繋がらないことを SummarizationError に変えること（SUM-18）。
+
+    httpx の例外をそのまま外に出すと、呼ぶ側が httpx を知る必要が出てくる。
+    """
+    broken = Settings(ollama_url="http://127.0.0.1:9", storage_secret_key="x" * 32)
+
+    with pytest.raises(SummarizationError, match=r"127\.0\.0\.1:9"):
+        summarize_transcript(TRANSCRIPT, settings=broken)
+
+
+# ================================================================ 録音からの連携
+
+
+def test_upload_clears_the_previous_summary(
+    auth_client: TestClient, audio_storage: Settings
+) -> None:
+    """録音を録り直すと、前の要約が消えること（SUM-16、T-07）。
+
+    前の要約は前の録音の文字起こしから作ったものなので、残すと画面に古い内容が出る。
+    ここで空に戻すことで、ジョブの「空のときだけ保存する」（SUM-15）が録り直しでも働く。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT, summary="前の要約")
+
+    response = auth_client.post(
+        f"/conversations/{conversation_id}/audio",
+        files={"file": ("recording.bin", b"\x00\x00\x00\x20ftypM4A dummy", "audio/mp4")},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["summary"] is None

@@ -24,10 +24,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+from redis.exceptions import RedisError
+
 from app.core import storage
 from app.core.config import get_settings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.workers.queue import enqueue
+from app.workers.tasks.summarize import (
+    SUMMARIZE_TIMEOUT_SECONDS,
+    summarize_conversation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +80,7 @@ TRANSCRIBE_TIMEOUT_SECONDS = 2 * 60 * 60
 _SUFFIX = ".audio"
 
 
-def transcribe_conversation(conversation_id: int) -> str:
+def transcribe_conversation(conversation_id: int, user_id: int) -> str:
     """会話記録の録音を文字起こしし、transcript に保存する。
 
     戻り値:
@@ -81,9 +88,14 @@ def transcribe_conversation(conversation_id: int) -> str:
         中身は返さない）。文字起こしの本文を戻り値にすると、
         Redis に結果として残り、個人情報が増える場所が増えてしまう（JOB-11）。
 
-    引数を conversation_id だけにしている理由:
+    引数を ID だけにしている理由:
         RQ はジョブの引数を Redis に保存する。音声や文字起こしを渡すと
         その中身が Redis に残る。ID だけ渡し、必要なものは worker が取りに行く。
+
+    user_id を受け取る理由:
+        文字起こしのあとに要約のジョブを積む（SUM-12）ときに、
+        「誰が積んだか」を引き継ぐため（JOB-03）。
+        これが無いと、要約のジョブを GET /jobs/{id} で見られる人がいなくなる。
 
     セッションと設定を自分で用意する理由:
         worker は HTTP を通らないので、FastAPI の依存関係（get_db・get_storage_settings）
@@ -97,6 +109,8 @@ def transcribe_conversation(conversation_id: int) -> str:
         アップロードの直後に会話記録が削除された場合などに起こりうるもので、
         やり直しても結果は変わらないため、失敗として扱う意味がない。
     """
+    settings = get_settings()
+
     with SessionLocal() as db:
         conversation = db.get(Conversation, conversation_id)
         if conversation is None:
@@ -124,7 +138,7 @@ def transcribe_conversation(conversation_id: int) -> str:
     #   worker には依存関係が無い。ここで get_settings() を呼んで渡すことで、
     #   テストがこのモジュールの get_settings を差し替えれば
     #   テスト用のバケットに向けられる（route の dependency_overrides と同じ役割）
-    stored = storage.get_object(audio_key, settings=get_settings())
+    stored = storage.get_object(audio_key, settings=settings)
     with tempfile.TemporaryDirectory() as work_dir:
         audio_path = Path(work_dir) / f"conversation-{conversation_id}{_SUFFIX}"
         audio_path.write_bytes(stored.data)
@@ -155,12 +169,36 @@ def transcribe_conversation(conversation_id: int) -> str:
         db.commit()
 
     logger.info("文字起こしを保存しました: id=%s / %d 文字", conversation_id, len(text))
+
+    # 要約のジョブを積む（SUM-12）。
+    #
+    # ここで積む理由:
+    #   要約の材料は文字起こしなので、保存できたときにだけ積む。
+    #   アップロードの時点で積むと、文字起こしが終わる前に動いてしまう。
+    #
+    # settings を渡す理由:
+    #   worker には FastAPI の依存関係が無い（JOB-12 の差し替えが使えない）。
+    #   設定を渡しておくと、テストがこのモジュールの get_settings を差し替えるだけで、
+    #   テスト用の Redis（DB 15）に積ませられる。
+    try:
+        enqueue(
+            summarize_conversation,
+            conversation_id,
+            user_id=user_id,
+            timeout=SUMMARIZE_TIMEOUT_SECONDS,
+            settings=settings,
+        )
+    except RedisError:
+        # 文字起こしの保存は終わっているので、ジョブ全体は成功として扱う。
+        # 要約は `uv run python -m app.workers.tasks.summarize <ID> <ユーザーID>` で積み直せる
+        logger.exception("要約のジョブを積めませんでした: id=%s", conversation_id)
+        return f"{len(text)} 文字（要約のジョブは積めませんでした）"
+
     return f"{len(text)} 文字"
 
 
 if __name__ == "__main__":
     # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    from app.workers.queue import enqueue
     from app.workers.tasks.transcribe import (
         transcribe_conversation as importable_transcribe,
     )
@@ -172,6 +210,7 @@ if __name__ == "__main__":
     job = enqueue(
         importable_transcribe,
         target_id,
+        owner_id,
         user_id=owner_id,
         timeout=TRANSCRIBE_TIMEOUT_SECONDS,
     )

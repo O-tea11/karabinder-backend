@@ -19,6 +19,7 @@
 | 12 | [名刺の確認を依存関係にまとめる](./12-owned-card-dependency.md) | Depends による重複の解消、依存関係とパスパラメータ、OpenAPI への影響、検証の順番が変わった話 |
 | 13 | [Phase 5: 会話の録音](./13-conversation-audio.md) | 先例をそのまま写す価値、列の改名とマイグレーション、m4a の判定とその限界、テストを「手元で動く分」に分ける |
 | 14 | [Phase 6: 録音の文字起こし](./14-transcription.md) | 音声を外部に送らない理由、faster-whisper の選定、ジョブに ID だけ渡す理由、重い import を分ける、worker のセッションとテスト |
+| 15 | [Phase 6: 文字起こしの要約](./15-summary.md) | テキストを外部に送らない判断、Ollama を HTTP で呼ぶ理由、CPU で動かすモデルの選び方、小さいモデルの出力を整える、繋がらないときは失敗させる |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 

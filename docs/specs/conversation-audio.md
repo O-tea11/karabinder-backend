@@ -37,7 +37,7 @@
 - **AUD-01** 録音の場所は `conversations.audio_key`（varchar(1024)、NULL 可）に記録する。音声そのものは DB に入れない。
 - **AUD-02** ストレージ上のキーは `conversations/{conversation_id}/audio` とする。会話記録ごとに 1 つに決め、録り直しでは同じキーに上書きする。
 - **AUD-03** 列の名前は `audio_key` とする（中身は URL ではなくキーであるため。#19 の `image_key` と揃える）。
-- **AUD-04** `audio_key` を書き込めるのはアップロードの API だけとする。入力（`ConversationCreate` / `ConversationUpdate`）には含めない。アップロードでは `transcript` も空に戻す（[transcription.md](./transcription.md) TRN-18）。
+- **AUD-04** `audio_key` を書き込めるのはアップロードの API だけとする。入力（`ConversationCreate` / `ConversationUpdate`）には含めない。アップロードでは `transcript` と `summary` も空に戻す（[transcription.md](./transcription.md) TRN-18、[summary.md](./summary.md) SUM-16）。
 - **AUD-05** API は `audio_url`（`GET /conversations/{id}/audio` への相対パス）を返す。録音が無ければ `null`。`audio_key` は返さない。
 - **AUD-06** `audio_url` は出力だけの項目とし、`ConversationRead` と `ConversationSummaryRead` の両方に含める。
 
@@ -147,3 +147,4 @@
 | 2026-12-11 | 初版（#20）。`audio_url` → `audio_key` の改名を含む |
 | 2026-12-14 | セルフレビューで修正: §1.2 の参照先を AUD-13 から AUD-16 に直した |
 | 2026-12-14 | アップロードで `transcript` を空に戻すことを AUD-04 に追記（#25、TRN-18） |
+| 2026-12-15 | AUD-04 に `summary` も空に戻すことを追記（#26、SUM-16） |

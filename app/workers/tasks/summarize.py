@@ -1,0 +1,110 @@
+"""文字起こしを要約するジョブ（Issue #26）。
+
+仕様は docs/specs/summary.md §5、理由は docs/15-summary.md。
+
+このジョブがやること:
+    1. 会話記録を DB から読む
+    2. 文字起こしを Ollama（自分たちの機械の LLM）に渡して要約を作る
+    3. summary に保存する
+
+文字起こしのジョブ（app/workers/tasks/transcribe.py）が、文字起こしを
+保存できたときにこのジョブを積む（SUM-12）。
+
+手で試す:
+    uv run python -m app.workers.tasks.summarize <会話記録ID> <ユーザーID>
+    → 表示されたジョブ ID を、そのユーザーでログインして GET /jobs/{id} で確かめる
+    （worker が動いていること: uv run python -m app.workers）
+"""
+
+import logging
+import sys
+
+from app.core.config import get_settings
+from app.core.summarize import summarize_transcript
+from app.db.engine import SessionLocal
+from app.models.conversation import Conversation
+
+logger = logging.getLogger(__name__)
+
+# このジョブの時間の上限（SUM-13）。
+#
+# 既定は 10 分（app/workers/queue.py の JOB_TIMEOUT_SECONDS）だが、
+# CPU での生成は遅く、長い文字起こしでは足りないことがある。
+#
+# 文字起こし（2 時間）より短くしているのは、要約に渡す量に上限があるため
+# （SUMMARY_MAX_INPUT_CHARS。音声の長さに比例して延びるわけではない）。
+SUMMARIZE_TIMEOUT_SECONDS = 30 * 60
+
+
+def summarize_conversation(conversation_id: int) -> str:
+    """会話記録の文字起こしを要約し、summary に保存する。
+
+    戻り値:
+        保存した文字数だけ（要約の本文は Redis に残さない。JOB-11、SUM-14）。
+
+    引数を conversation_id だけにしている理由:
+        文字起こしのジョブと同じ。RQ はジョブの引数を Redis に保存するので、
+        会話の中身を渡さず、必要なものは worker が取りに行く。
+
+    会話記録が無い・文字起こしが無い場合（SUM-17）:
+        例外にせず、何もせずに終わる（ジョブは成功扱い）。
+        やり直しても結果が変わらないため、失敗として扱う意味がない。
+
+    Ollama に繋がらない・モデルが無い場合（SUM-18）:
+        SummarizationError がそのまま外に出て、ジョブは失敗になる。
+        こちらは直してから積み直せば成功するので、気づけるようにする。
+    """
+    settings = get_settings()
+
+    with SessionLocal() as db:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            logger.warning("会話記録が見つかりません: id=%s", conversation_id)
+            return "会話記録が見つかりません"
+        if not conversation.transcript:
+            logger.warning("文字起こしがありません: id=%s", conversation_id)
+            return "文字起こしがありません"
+
+        transcript = conversation.transcript
+
+    summary = summarize_transcript(transcript, settings=settings)
+
+    with SessionLocal() as db:
+        # 読み直す理由は文字起こしのジョブと同じ（生成の間に削除・編集されうる）
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            logger.warning("要約の生成中に会話記録が削除されました: id=%s", conversation_id)
+            return "会話記録が削除されました"
+        # 空のときだけ保存する（SUM-15）。
+        # summary は PATCH /conversations/{id} で編集できる項目なので、
+        # 生成を待っている間に手で書かれた内容を上書きしない（TRN-17 と同じ理由）
+        if conversation.summary is not None:
+            logger.warning(
+                "要約の生成中に summary が埋まっていたため保存しません: id=%s", conversation_id
+            )
+            return "すでに要約があるため保存しませんでした"
+        conversation.summary = summary
+        db.commit()
+
+    logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
+    return f"{len(summary)} 文字"
+
+
+if __name__ == "__main__":
+    # import をここに書く理由は app/workers/tasks/ping.py と同じ
+    from app.workers.queue import enqueue
+    from app.workers.tasks.summarize import (
+        summarize_conversation as importable_summarize,
+    )
+
+    if len(sys.argv) < 3:
+        sys.exit("使い方: uv run python -m app.workers.tasks.summarize <会話記録ID> <ユーザーID>")
+    target_id = int(sys.argv[1])
+    owner_id = int(sys.argv[2])
+    job = enqueue(
+        importable_summarize,
+        target_id,
+        user_id=owner_id,
+        timeout=SUMMARIZE_TIMEOUT_SECONDS,
+    )
+    print(f"ジョブを積みました: {job.id}（会話記録 {target_id}）")

@@ -36,7 +36,9 @@ from app.core.config import Settings
 from app.models.conversation import Conversation
 from app.workers import queue as queue_module
 from app.workers.queue import get_queue, get_redis
+from app.workers.tasks import summarize as summarize_task
 from app.workers.tasks import transcribe as transcribe_task
+from tests.auth_helpers import LoggedInUser
 
 # 先頭のバイト列だけが本物で、後ろはダミー（実際の録音はリポジトリに入れない）
 M4A = b"\x00\x00\x00\x20ftypM4A " + b"\x00\x00\x00\x00M4A mp42isom" + b"dummy-m4a-body"
@@ -80,26 +82,32 @@ def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture
-def worker_storage(audio_storage: Settings, monkeypatch: pytest.MonkeyPatch) -> Settings:
-    """ジョブが録音を探すバケットを、テスト用のバケット（karabinder-test）に差し替える。
+def worker_settings(
+    audio_storage: Settings, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> Settings:
+    """ジョブが使う設定を、テスト用のバケットと Redis（DB 15）に向ける。
 
     なぜ必要か（これを書かずに CI で落ちた）:
-        route は get_storage_settings（依存関係）で設定を受け取るので、
-        テストでは dependency_overrides でテスト用のバケットに向く。
+        route は依存関係（get_storage_settings・get_job_queue）で設定を受け取るので、
+        テストでは dependency_overrides でテスト用の場所に向く。
         一方ジョブには依存関係が無く、自分で get_settings() を呼ぶ。
-        差し替えないと、API は karabinder-test に置き、
-        ジョブは開発用の karabinder を探すことになり、
-        ObjectNotFoundError で落ちる。
+        差し替えないと、API は karabinder-test に置き、ジョブは開発用の
+        karabinder を探すことになり、ObjectNotFoundError で落ちる。
 
         手元ではストレージに繋がらずこのテスト自体が実行できなかったため、
         CI（RustFS あり）で初めて分かった。
 
+    Redis も向けている理由:
+        文字起こしのジョブは、保存できたら要約のジョブを積む（TRN-19）。
+        設定をそのままにすると、テストが開発用の Redis（DB 0）に積んでしまう。
+
     worker_session と対になっている:
-        worker_session は DB、こちらはストレージ。
+        worker_session は DB、こちらはストレージと Redis。
         どちらも「worker には FastAPI の依存関係が無い」ことへの対応。
     """
-    monkeypatch.setattr(transcribe_task, "get_settings", lambda: audio_storage)
-    return audio_storage
+    settings = audio_storage.model_copy(update={"redis_url": job_settings.redis_url})
+    monkeypatch.setattr(transcribe_task, "get_settings", lambda: settings)
+    return settings
 
 
 @pytest.fixture
@@ -168,8 +176,9 @@ def _upload(client: TestClient, conversation_id: int, data: bytes = M4A) -> Any:
 
 
 def test_job_saves_transcript(
+    logged_in_user: LoggedInUser,
     auth_client: TestClient,
-    worker_storage: Settings,
+    worker_settings: Settings,
     db_session: Session,
     worker_session: None,
     fake_transcriber: list[Path],
@@ -181,7 +190,7 @@ def test_job_saves_transcript(
     conversation_id = _create_conversation(auth_client)
     assert _upload(auth_client, conversation_id).status_code == 200
 
-    result = transcribe_task.transcribe_conversation(conversation_id)
+    result = transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
 
     assert "文字" in result
     assert len(fake_transcriber) == 1, "文字起こしが呼ばれていない"
@@ -193,8 +202,9 @@ def test_job_saves_transcript(
 
 
 def test_job_result_does_not_contain_the_transcript(
+    logged_in_user: LoggedInUser,
     auth_client: TestClient,
-    worker_storage: Settings,
+    worker_settings: Settings,
     worker_session: None,
     fake_transcriber: list[Path],
 ) -> None:
@@ -206,7 +216,7 @@ def test_job_result_does_not_contain_the_transcript(
     conversation_id = _create_conversation(auth_client)
     _upload(auth_client, conversation_id)
 
-    result = transcribe_task.transcribe_conversation(conversation_id)
+    result = transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
 
     assert FAKE_TRANSCRIPT not in result
 
@@ -219,27 +229,31 @@ def test_job_does_nothing_for_missing_conversation(
     アップロードの直後に会話記録が削除された場合などに起こりうる。
     やり直しても結果は変わらないので、失敗として扱う意味がない。
     """
-    result = transcribe_task.transcribe_conversation(999999)
+    result = transcribe_task.transcribe_conversation(999999, 1)
 
     assert result == "会話記録が見つかりません"
     assert fake_transcriber == []
 
 
 def test_job_does_nothing_without_audio(
-    auth_client: TestClient, worker_session: None, fake_transcriber: list[Path]
+    logged_in_user: LoggedInUser,
+    auth_client: TestClient,
+    worker_session: None,
+    fake_transcriber: list[Path],
 ) -> None:
     """録音が無い場合も、何もせずに終わること。"""
     conversation_id = _create_conversation(auth_client)
 
-    result = transcribe_task.transcribe_conversation(conversation_id)
+    result = transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
 
     assert result == "録音がありません"
     assert fake_transcriber == []
 
 
 def test_job_removes_the_temporary_file(
+    logged_in_user: LoggedInUser,
     auth_client: TestClient,
-    worker_storage: Settings,
+    worker_settings: Settings,
     worker_session: None,
     fake_transcriber: list[Path],
 ) -> None:
@@ -250,7 +264,7 @@ def test_job_removes_the_temporary_file(
     conversation_id = _create_conversation(auth_client)
     _upload(auth_client, conversation_id)
 
-    transcribe_task.transcribe_conversation(conversation_id)
+    transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
 
     assert len(fake_transcriber) == 1
     assert not fake_transcriber[0].exists(), "一時ファイルが残っている"
@@ -260,7 +274,7 @@ def test_job_removes_the_temporary_file(
 
 
 def test_upload_enqueues_the_job(
-    auth_client: TestClient, audio_storage: Settings, audio_queue: Any
+    logged_in_user: LoggedInUser, auth_client: TestClient, audio_storage: Settings, audio_queue: Any
 ) -> None:
     """アップロードすると文字起こしのジョブが積まれること（TRN-02）。"""
     conversation_id = _create_conversation(auth_client)
@@ -271,7 +285,7 @@ def test_upload_enqueues_the_job(
     assert len(jobs) == 1
     job = jobs[0]
     assert job.func_name == "app.workers.tasks.transcribe.transcribe_conversation"
-    assert job.args == (conversation_id,)
+    assert job.args == (conversation_id, logged_in_user.id)
     # 積んだ本人だけが GET /jobs/{id} で見られるようにする（JOB-03）
     assert job.meta["user_id"] is not None
     # 文字起こしは既定の 10 分では足りないので、長い上限を渡している（TRN-07）
@@ -280,8 +294,9 @@ def test_upload_enqueues_the_job(
 
 
 def test_worker_runs_the_enqueued_job(
+    logged_in_user: LoggedInUser,
     auth_client: TestClient,
-    worker_storage: Settings,
+    worker_settings: Settings,
     audio_queue: Any,
     job_settings: Settings,
     db_session: Session,
@@ -349,8 +364,9 @@ def test_upload_clears_the_previous_transcript(
 
 
 def test_job_does_not_overwrite_an_edited_transcript(
+    logged_in_user: LoggedInUser,
     auth_client: TestClient,
-    worker_storage: Settings,
+    worker_settings: Settings,
     db_session: Session,
     worker_session: None,
     fake_transcriber: list[Path],
@@ -374,7 +390,7 @@ def test_job_does_not_overwrite_an_edited_transcript(
     )
     assert edited.status_code == 200, edited.text
 
-    result = transcribe_task.transcribe_conversation(conversation_id)
+    result = transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
 
     assert "保存しません" in result
     assert len(fake_transcriber) == 1
@@ -382,6 +398,70 @@ def test_job_does_not_overwrite_an_edited_transcript(
     conversation = db_session.get(Conversation, conversation_id)
     assert conversation is not None
     assert conversation.transcript == edited_text
+
+
+# ================================================================ 要約への連携
+
+
+def _summary_jobs(queue: Any) -> list[Any]:
+    """キューに積まれた要約のジョブだけを取り出す（文字起こしのジョブと混ざるため）。"""
+    return [
+        job
+        for job in queue.get_jobs()
+        if job.func_name == "app.workers.tasks.summarize.summarize_conversation"
+    ]
+
+
+def test_job_enqueues_the_summary_job(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_settings: Settings,
+    job_settings: Settings,
+    worker_session: None,
+    fake_transcriber: list[Path],
+) -> None:
+    """文字起こしを保存したら、要約のジョブを積むこと（TRN-19、docs/specs/summary.md SUM-12）。
+
+    アップロードの時点では積まない。要約の材料は文字起こしなので、
+    それが保存できたときにだけ積む。
+    """
+    conversation_id = _create_conversation(auth_client)
+    _upload(auth_client, conversation_id)
+
+    transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
+
+    jobs = _summary_jobs(get_queue(job_settings))
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.args == (conversation_id,)
+    # 文字起こしのジョブを積んだ人を引き継ぐ（JOB-03。これが無いと誰も結果を見られない）
+    assert job.meta["user_id"] == logged_in_user.id
+    assert job.timeout == summarize_task.SUMMARIZE_TIMEOUT_SECONDS
+
+
+def test_job_does_not_enqueue_the_summary_job_when_nothing_was_saved(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_settings: Settings,
+    job_settings: Settings,
+    worker_session: None,
+    fake_transcriber: list[Path],
+) -> None:
+    """文字起こしを保存しなかったときは、要約のジョブを積まないこと（TRN-19）。
+
+    手で直された transcript を残した（TRN-17）のに要約を作り直すと、
+    手の内容とかみ合わない要約が付く。
+    """
+    conversation_id = _create_conversation(auth_client)
+    _upload(auth_client, conversation_id)
+    edited = auth_client.patch(
+        f"/conversations/{conversation_id}", json={"transcript": "手で直した内容"}
+    )
+    assert edited.status_code == 200, edited.text
+
+    transcribe_task.transcribe_conversation(conversation_id, logged_in_user.id)
+
+    assert _summary_jobs(get_queue(job_settings)) == []
 
 
 # ================================================================ 依存の組み合わせ

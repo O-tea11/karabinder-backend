@@ -188,6 +188,19 @@ uv run python -m scripts.measure_transcription <音声ファイル>
 モデルを替える・GPU を使う場合は、`.env` の `TRANSCRIPTION_*`（`.env.example` を参照）で設定します。
 仕組みと選定の理由は [docs/14-transcription.md](docs/14-transcription.md) にあります。
 
+#### 要約のモデルについて（初回だけ取得が必要）
+
+文字起こしが終わると、続けて要約のジョブが積まれます。要約もテキストを外部に送らず、`docker compose` で起動する **Ollama**（同じ機械の中の LLM）で行います。
+
+**初回だけ、モデルの取得が必要です。**（取得しないと要約のジョブは失敗します）
+
+```bash
+docker compose exec ollama ollama pull qwen2.5:3b
+```
+
+モデルを替える場合は、`.env` の `SUMMARY_MODEL` を設定したうえで、そのモデル名で `ollama pull` します。CPU で動かすので、大きいモデルほど待ち時間が延びます（既定は約 2 GB の 3B）。
+仕組みと選定の理由は [docs/15-summary.md](docs/15-summary.md) にあります。
+
 ### フロントエンド側の型生成
 
 フロント担当は、起動中のバックエンドから TypeScript の型を生成できます。
