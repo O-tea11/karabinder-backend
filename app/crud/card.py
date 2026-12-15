@@ -20,7 +20,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import ColumnElement, func, or_, select, update
 from sqlalchemy.orm import Session, selectinload, with_expression
 from sqlalchemy.sql.selectable import ScalarSelect
 
@@ -86,8 +86,11 @@ def _escape_like(term: str) -> str:
     return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _last_met_at_expression() -> ScalarSelect[datetime]:
+def _last_met_at_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[datetime]:
     """名刺ごとの「最後に会った日」を求める副問い合わせを組み立てる。
+
+    conditions を渡すと、その条件に合う会話記録だけで求める
+    （書き出しの会った期間の指定。docs/specs/exports.md EXP-24）。
 
     scalar_subquery について:
         「1 行 1 列だけを返す問い合わせ」を、列と同じように使える形にする。
@@ -116,7 +119,7 @@ def _last_met_at_expression() -> ScalarSelect[datetime]:
     """
     return (
         select(func.max(Conversation.met_at))
-        .where(Conversation.card_id == Card.id)
+        .where(Conversation.card_id == Card.id, *conditions)
         .scalar_subquery()
     )
 
@@ -243,8 +246,10 @@ def _card_list_order(last_met_at: ScalarSelect[datetime]) -> tuple[Any, ...]:
     )
 
 
-def _latest_summary_expression() -> ScalarSelect[str | None]:
+def _latest_summary_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[str | None]:
     """名刺ごとの「最新の会話記録の要約」を求める副問い合わせ（EXP-13）。
+
+    conditions は _last_met_at_expression と同じで、期間の中の会話記録だけから選ぶ（EXP-24）。
 
     最大値のような集計ではなく「最新の 1 件の値」なので、max ではなく
     ORDER BY ... LIMIT 1 で取る。
@@ -263,17 +268,38 @@ def _latest_summary_expression() -> ScalarSelect[str | None]:
     """
     return (
         select(Conversation.summary)
-        .where(Conversation.card_id == Card.id)
+        .where(Conversation.card_id == Card.id, *conditions)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())
         .limit(1)
         .scalar_subquery()
     )
 
 
-def list_cards_for_export(db: Session, *, owner_id: int) -> Sequence[tuple[Card, str | None]]:
-    """CSV の書き出し用に、owner_id のユーザーの名刺すべてと最新の要約を取得する。
+def list_cards_for_export(
+    db: Session,
+    *,
+    owner_id: int,
+    met_from: datetime | None = None,
+    met_before: datetime | None = None,
+) -> Sequence[tuple[Card, str | None]]:
+    """CSV の書き出し用に、owner_id のユーザーの名刺と最新の要約を取得する。
 
     戻り値は (名刺, 最新の会話記録の要約) の組の並び。名刺の last_met_at も入っている。
+
+    会った期間（docs/specs/exports.md §2.1）:
+        met_from 以上・met_before 未満の met_at を持つ会話記録だけを見る。
+        どちらかを渡すと、その期間に会話記録がある名刺だけを返し（EXP-23）、
+        最後に会った日時と要約も期間の中の会話記録から求める（EXP-24）。
+        両方 None なら、会話記録の無い名刺も含めてすべて返す（EXP-22）。
+
+        日付ではなく日時の半開区間（以上・未満）で受け取る理由:
+            「12/31 まで」を 12/31 23:59:59 以下と書くと、ミリ秒の端数がこぼれる。
+            翌日 0:00 未満にすれば取りこぼしが無い。日本時間の日付から日時への
+            変換は app/core/card_export.py の jst_day_range が行う。
+
+        期間の中に会話記録があるかの判定に、副問い合わせ（EXISTS など）を足さない理由:
+            期間で絞った last_met_at は、期間の中に会話記録が無ければ NULL になる。
+            その NULL で弾けば、同じ副問い合わせを 2 回書かずに済む。
 
     1 本の SELECT で取る理由（EXP-19）:
         名刺ごとに card.conversations を読むと、枚数ぶん問い合わせが増える（N+1）。
@@ -287,13 +313,21 @@ def list_cards_for_export(db: Session, *, owner_id: int) -> Sequence[tuple[Card,
     limit / offset を取らない理由（EXP-06）:
         書き出しは「全部ほしい」操作なので、その人の名刺をすべて返す。
     """
-    last_met_at = _last_met_at_expression()
+    conditions: list[ColumnElement[bool]] = []
+    if met_from is not None:
+        conditions.append(Conversation.met_at >= met_from)
+    if met_before is not None:
+        conditions.append(Conversation.met_at < met_before)
+
+    last_met_at = _last_met_at_expression(*conditions)
     stmt = (
-        select(Card, _latest_summary_expression())
+        select(Card, _latest_summary_expression(*conditions))
         .options(with_expression(Card.last_met_at, last_met_at))
         .where(Card.owner_id == owner_id)
         .order_by(*_card_list_order(last_met_at))
     )
+    if conditions:
+        stmt = stmt.where(last_met_at.is_not(None))
     return db.execute(stmt).all()
 
 

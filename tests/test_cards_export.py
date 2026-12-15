@@ -57,9 +57,9 @@ def _add_conversation(client: TestClient, card_id: int, met_at: str, **fields: A
     assert response.status_code == 201, response.text
 
 
-def _export_rows(client: TestClient) -> list[dict[str, str]]:
-    """CSV を取得し、見出しをキーにした辞書の並びにする。"""
-    response = client.get(URL)
+def _export_rows(client: TestClient, **params: str) -> list[dict[str, str]]:
+    """CSV を取得し、見出しをキーにした辞書の並びにする。params はクエリパラメータ。"""
+    response = client.get(URL, params=params)
     assert response.status_code == 200, response.text
     reader = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"), newline=""))
     return list(reader)
@@ -367,9 +367,9 @@ def test_export_requires_login(client: TestClient, authorization: str | None) ->
 # ================================================================ 性能（T-14）
 
 
-def _export_selects(client: TestClient) -> list[str]:
+def _export_selects(client: TestClient, **params: str) -> list[str]:
     with count_selects() as statements:
-        response = client.get(URL)
+        response = client.get(URL, params=params)
     assert response.status_code == 200, response.text
     return statements
 
@@ -406,3 +406,141 @@ def test_export_is_in_openapi(auth_client: TestClient) -> None:
     operation = schema["paths"][URL]["get"]
     assert "text/csv" in operation["responses"]["200"]["content"]
     assert "application/json" not in operation["responses"]["200"]["content"]
+    # 会った期間（§2.1）。フロントの型生成で、日付の任意のパラメータになる
+    parameters = {parameter["name"]: parameter for parameter in operation["parameters"]}
+    for name in ["from", "to"]:
+        assert parameters[name]["in"] == "query"
+        assert parameters[name]["required"] is False
+        assert {"type": "string", "format": "date"} in parameters[name]["schema"]["anyOf"]
+
+
+# ================================================================ 会った期間（T-16〜T-22）
+
+
+def _ids(rows: list[dict[str, str]]) -> list[int]:
+    return [int(row["ID"]) for row in rows]
+
+
+def test_period_returns_only_cards_met_in_period(auth_client: TestClient) -> None:
+    """T-16: 期間の中に会話記録がある名刺だけが返ること（EXP-23）。
+
+    会話記録の無い名刺と、期間の外でだけ会った名刺は返らない。
+    """
+    inside = _create_card(auth_client, "12 月に会った人")
+    outside = _create_card(auth_client, "11 月にだけ会った人")
+    _create_card(auth_client, "会っていない人")
+    _add_conversation(auth_client, inside, "2026-12-10T10:00:00+09:00")
+    _add_conversation(auth_client, outside, "2026-11-10T10:00:00+09:00")
+
+    rows = _export_rows(auth_client, **{"from": "2026-12-01", "to": "2026-12-31"})
+
+    assert _ids(rows) == [inside]
+
+
+@pytest.mark.parametrize(
+    ("met_at", "included"),
+    [
+        # 日本時間で 12/1 になった瞬間。UTC ではまだ 11/30 の 15:00
+        ("2026-11-30T15:00:00Z", True),
+        ("2026-12-01T00:00:00+09:00", True),
+        # 日本時間で 11/30 の最後。UTC で見ると 11/30 の 14:59 で、どちらでも期間の外
+        ("2026-11-30T23:59:59+09:00", False),
+        # to の日（12/31）の最後まで含む
+        ("2026-12-31T23:59:59+09:00", True),
+        # 日本時間で 1/1 になったら外。UTC ではまだ 12/31 の 15:00
+        ("2026-12-31T15:00:00Z", False),
+        ("2027-01-01T00:00:00+09:00", False),
+    ],
+)
+def test_period_boundaries_are_inclusive_in_jst(
+    auth_client: TestClient, met_at: str, included: bool
+) -> None:
+    """T-17: 期間の両端の日を含み、日本時間の日付で判定すること（EXP-21）。
+
+    UTC の日付で判定すると、日本時間の朝 0〜9 時に会った記録が前日扱いになる。
+    """
+    card_id = _create_card(auth_client, "山田太郎")
+    _add_conversation(auth_client, card_id, met_at)
+
+    rows = _export_rows(auth_client, **{"from": "2026-12-01", "to": "2026-12-31"})
+
+    assert _ids(rows) == ([card_id] if included else [])
+
+
+def test_period_uses_only_conversations_in_period(auth_client: TestClient) -> None:
+    """T-18: 最後に会った日時と要約が、期間の中の会話記録から求まること（EXP-24）。
+
+    12 月を指定したのに、1 月に会ったときの要約が出ると、期間を指定した意味がなくなる。
+    """
+    card_id = _create_card(auth_client, "山田太郎")
+    _add_conversation(auth_client, card_id, "2026-11-20T10:00:00+09:00", summary="11 月の要約")
+    _add_conversation(auth_client, card_id, "2026-12-01T10:00:00+09:00", summary="12 月初めの要約")
+    _add_conversation(auth_client, card_id, "2026-12-20T10:00:00+09:00", summary="12 月の要約")
+    _add_conversation(auth_client, card_id, "2027-01-10T10:00:00+09:00", summary="1 月の要約")
+
+    [row] = _export_rows(auth_client, **{"from": "2026-12-01", "to": "2026-12-31"})
+
+    assert row["最後に会った日時"] == "2026-12-20 10:00"
+    assert row["最新の会話の要約"] == "12 月の要約"
+
+
+def test_period_with_only_from_or_to(auth_client: TestClient) -> None:
+    """T-19: from だけ・to だけでも絞り込めること（EXP-22）。
+
+    指定しなかった側には制限を付けない。どちらを指定しても、会話記録の無い名刺は返らない。
+    """
+    november = _create_card(auth_client, "11 月に会った人")
+    january = _create_card(auth_client, "1 月に会った人")
+    _create_card(auth_client, "会っていない人")
+    _add_conversation(auth_client, november, "2026-11-10T10:00:00+09:00")
+    _add_conversation(auth_client, january, "2027-01-10T10:00:00+09:00")
+
+    assert _ids(_export_rows(auth_client, **{"from": "2026-12-01"})) == [january]
+    assert _ids(_export_rows(auth_client, to="2026-12-31")) == [november]
+
+
+def test_period_from_after_to_is_rejected(auth_client: TestClient) -> None:
+    """T-20: from が to より後なら 422、同じ日ならその 1 日になること（EXP-25）。"""
+    card_id = _create_card(auth_client, "山田太郎")
+    _add_conversation(auth_client, card_id, "2026-12-15T10:00:00+09:00")
+
+    rejected = auth_client.get(URL, params={"from": "2026-12-16", "to": "2026-12-15"})
+    one_day = _export_rows(auth_client, **{"from": "2026-12-15", "to": "2026-12-15"})
+
+    assert rejected.status_code == 422
+    assert rejected.json() == {"detail": "from は to 以前の日付にしてください"}
+    assert _ids(one_day) == [card_id]
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"from": "2026-13-01"},
+        {"from": "2026/12/01"},
+        {"to": "12月1日"},
+        {"to": "2026-12-01T10:00:00+09:00"},
+    ],
+)
+def test_period_with_invalid_date_is_rejected(
+    auth_client: TestClient, params: dict[str, str]
+) -> None:
+    """T-21: 日付の形式が正しくなければ 422 になること（EXP-26）。"""
+    response = auth_client.get(URL, params=params)
+
+    assert response.status_code == 422
+
+
+def test_period_select_count_does_not_grow(auth_client: TestClient) -> None:
+    """T-22: 期間を指定しても、名刺の枚数によらず SELECT の数が変わらないこと（EXP-19）。"""
+    period = {"from": "2026-12-01", "to": "2026-12-31"}
+    first = _create_card(auth_client, "1 枚目")
+    _add_conversation(auth_client, first, "2026-12-15T10:00:00+09:00")
+    one = _export_selects(auth_client, **period)
+
+    for i in range(4):
+        card_id = _create_card(auth_client, f"{i + 2} 枚目")
+        _add_conversation(auth_client, card_id, "2026-12-15T10:00:00+09:00", summary="要約")
+    five = _export_selects(auth_client, **period)
+
+    assert len(five) == len(one)
+    assert len(_export_rows(auth_client, **period)) == 5

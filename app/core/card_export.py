@@ -9,7 +9,7 @@ route から分けている理由:
 import csv
 import io
 from collections.abc import Iterable
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from app.models.card import Card
 
@@ -62,6 +62,25 @@ def safe_cell(value: str) -> str:
     if value.startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
+
+
+def jst_day_range(start: date | None, end: date | None) -> tuple[datetime | None, datetime | None]:
+    """日本時間の日付の期間を、日時の半開区間（start 以上・end 未満）に直す（EXP-21）。
+
+    end の日を含めるため、end の翌日の 0:00（日本時間）を「未満」の側にする。
+    「end の 23:59:59 以下」にしないのは、秒より細かい端数がこぼれるため。
+
+    日本時間で区切る理由:
+        CSV の日時は日本時間で書く（EXP-14）。期間だけ UTC で区切ると、
+        日本時間の朝 0〜9 時に会った記録が前日の扱いになり、CSV に出る日付と食い違う。
+
+    None（指定なし）はそのまま None を返す。
+    """
+    since = None if start is None else datetime.combine(start, time.min, tzinfo=JST)
+    before = (
+        None if end is None else datetime.combine(end + timedelta(days=1), time.min, tzinfo=JST)
+    )
+    return since, before
 
 
 def _format_datetime(value: datetime | None) -> str:

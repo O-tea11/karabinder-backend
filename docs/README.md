@@ -20,7 +20,7 @@
 | 13 | [Phase 5: 会話の録音](./13-conversation-audio.md) | 先例をそのまま写す価値、列の改名とマイグレーション、m4a の判定とその限界、テストを「手元で動く分」に分ける |
 | 14 | [Phase 6: 録音の文字起こし](./14-transcription.md) | 音声を外部に送らない理由、faster-whisper の選定、ジョブに ID だけ渡す理由、重い import を分ける、worker のセッションとテスト |
 | 15 | [名刺画像の OCR と項目の抽出](./15-card-ocr.md) | OCR と YomiToku、重いライブラリを任意の依存にする方法、Protocol で差し替える設計、ルールでの抽出（NFKC・phonenumbers）、下書き、撮り直しと古いジョブ（条件付きの UPDATE） |
-| 16 | [名刺と会話記録の CSV エクスポート](./16-csv-export.md) | CSV を選んだ理由、BOM と Excel の文字化け、RFC 4180 のクォート、CSV インジェクションの対策、最新の要約を 1 本の SQL で取る、日本時間での書き出し |
+| 16 | [名刺と会話記録の CSV エクスポート](./16-csv-export.md) | CSV を選んだ理由、BOM と Excel の文字化け、RFC 4180 のクォート、CSV インジェクションの対策、最新の要約を 1 本の SQL で取る、日本時間での書き出し、会った期間での絞り込み（半開区間） |
 
 機能ごとの仕様書（API の入出力・DB の定義・テストで確かめること）は [specs/](./specs/README.md) にあります。
 
