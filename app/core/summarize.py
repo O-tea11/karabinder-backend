@@ -19,6 +19,7 @@ FastAPI にも DB にも依存させない:
 """
 
 import logging
+import math
 import re
 
 import httpx
@@ -52,7 +53,8 @@ _NUM_CTX_PART = 4096
 # まとめのときは、部分ごとの要点を全部渡すので少し広く取る
 _NUM_CTX_COMBINE = 8192
 
-# 分割して要約するときの 1 かたまりの大きさ（文字）。
+# 分割して要約するときの 1 かたまりの大きさの上限（文字）。
+# 実際には、この値を超えない範囲で等分する（3,442 文字なら 1,721 文字ずつ）。
 #
 # 2500 にしている理由:
 #   小さいモデルは、長い文章を渡すと冒頭だけを読んで薄くまとめる
@@ -180,7 +182,16 @@ def extract_bullets(text: str) -> str:
 
 
 def split_into_chunks(text: str, chunk_chars: int) -> list[str]:
-    """文字起こしを、だいたい chunk_chars 文字ずつのかたまりに分ける（SUM-10）。
+    """文字起こしを、だいたい等しい大きさのかたまりに分ける（SUM-10）。
+
+    chunk_chars は「1 かたまりの上限」で、実際にはそれ以下の等分になる。
+
+    等分にする理由（実機で分かった）:
+        先頭から chunk_chars ずつ詰めていくと、最後のかたまりだけが
+        極端に小さくなる（3,442 文字なら 2,500 + 942）。
+        小さいかたまりから出てくる要点は分量も少なく、
+        まとめの段で前半の要点に埋もれて落ちた。
+        同じ数に分けるなら等分した方が、どの部分も同じ重みで扱われる。
 
     文（「。」か改行）の区切りで分ける理由:
         文字数だけで機械的に切ると、文の途中で切れて意味が変わる。
@@ -188,17 +199,29 @@ def split_into_chunks(text: str, chunk_chars: int) -> list[str]:
         分かれると、要約が逆の意味になりかねない。
 
     1 文が長すぎる場合:
-        句点が無いまま chunk_chars を超えることがある（話し言葉の
+        句点が無いまま上限を超えることがある（話し言葉の
         文字起こしでは珍しくない）。その場合だけは文字数で切る。
     """
     if chunk_chars <= 0 or len(text) <= chunk_chars:
         return [text]
 
+    # 何個に分けるかを先に決め、その数で等分した大きさを目安にする。
+    # 例: 3,442 文字・上限 2,500 → 2 個に分け、1 個あたり約 1,721 文字
+    count = math.ceil(len(text) / chunk_chars)
+    target = math.ceil(len(text) / count)
+
     chunks: list[str] = []
     current = ""
     for sentence in _split_sentences(text):
-        for piece in _split_long_sentence(sentence, chunk_chars):
-            if current and len(current) + len(piece) > chunk_chars:
+        for piece in _split_long_sentence(sentence, target):
+            # 最後のかたまりだけは、上限（chunk_chars）まで受け入れる。
+            #
+            # なぜ必要か:
+            #   文の区切りで詰めるので、各かたまりは目安よりわずかに小さくなる。
+            #   その端数が積もると、決めた個数に収まらず、
+            #   最後に極端に小さいかたまりが 1 つできてしまう（まさに直したかった形）。
+            limit = target if len(chunks) < count - 1 else chunk_chars
+            if current and len(current) + len(piece) > limit:
                 chunks.append(current)
                 current = piece
             else:

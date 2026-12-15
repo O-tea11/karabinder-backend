@@ -176,6 +176,26 @@ def test_split_into_chunks_cuts_at_sentence_ends() -> None:
         assert chunk.endswith("。"), f"文の途中で切れている: {chunk[-20:]}"
 
 
+def test_split_into_chunks_divides_evenly() -> None:
+    """かたまりの大きさが偏らないこと（SUM-10、T-15）。
+
+    なぜ要るか（実機で分かった）:
+        先頭から上限ぶんずつ詰めると、最後のかたまりだけが極端に小さくなる
+        （3,442 文字なら 2,500 + 942）。小さいかたまりから出てくる要点は
+        分量も少なく、まとめの段で前半の要点に埋もれて落ちた。
+    """
+    text = "".join(f"これは{i}番目の文です。" for i in range(300))
+
+    chunks = split_into_chunks(text, 2500)
+
+    assert len(chunks) == 2
+    assert max(len(c) for c in chunks) - min(len(c) for c in chunks) < 100, (
+        f"大きさが偏っている: {[len(c) for c in chunks]}"
+    )
+    # 上限は超えない
+    assert all(len(c) <= 2500 for c in chunks)
+
+
 def test_split_into_chunks_keeps_short_text_as_one() -> None:
     """上限に収まる文字起こしは分割しないこと（余計な往復を増やさない）。"""
     assert split_into_chunks(TRANSCRIPT, 4000) == [TRANSCRIPT]
