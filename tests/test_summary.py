@@ -17,6 +17,7 @@
     関数だけを直接呼んで確かめる（SUM-22）。
 """
 
+import random
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -201,6 +202,38 @@ def test_split_into_chunks_keeps_short_text_as_one() -> None:
     assert split_into_chunks(TRANSCRIPT, 4000) == [TRANSCRIPT]
 
 
+def test_split_into_chunks_does_not_leave_a_small_tail() -> None:
+    """文の長さがばらついても、極端に小さいかたまりを作らないこと（SUM-10、T-16）。
+
+    なぜ要るか（セルフレビューで見つけた）:
+        等分にしたつもりでも、「目安を超えないように詰める」実装では
+        各かたまりが目安よりわずかに小さくなり、その端数が積もって
+        最後に極小のかたまりができていた（5,000 文字が 2,481 + 2,406 + 113）。
+        文の長さが揃っているテストでは起きず、ばらつきを入れて初めて出た。
+
+    乱数の種を固定する理由:
+        落ちたときに同じ入力で再現できるようにするため。
+    """
+    random.seed(7)
+
+    for total_chars in (3400, 4933, 5000, 7600, 9000, 10100, 12000):
+        sentences: list[str] = []
+        length = 0
+        while length < total_chars:
+            sentence = "あ" * random.randint(5, 180) + "。"
+            sentences.append(sentence)
+            length += len(sentence)
+        text = "".join(sentences)
+
+        chunks = split_into_chunks(text, 2500)
+        sizes = [len(chunk) for chunk in chunks]
+
+        assert "".join(chunks) == text, f"本文が失われた: {sizes}"
+        assert max(sizes) <= 2500, f"上限を超えた: {sizes}"
+        if len(chunks) > 1:
+            assert min(sizes) >= max(sizes) * 0.5, f"極端に小さいかたまりがある: {sizes}"
+
+
 def test_split_into_chunks_cuts_a_long_sentence_without_punctuation() -> None:
     """句点が無いまま長くなった文も、上限で切ること（SUM-10）。
 
@@ -211,7 +244,7 @@ def test_split_into_chunks_cuts_a_long_sentence_without_punctuation() -> None:
 
     chunks = split_into_chunks(text, 100)
 
-    assert len(chunks) == 3
+    assert len(chunks) >= 3, f"上限で切れていない: {[len(c) for c in chunks]}"
     assert all(len(chunk) <= 100 for chunk in chunks)
     assert "".join(chunks) == text
 

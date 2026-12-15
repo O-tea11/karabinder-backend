@@ -210,22 +210,42 @@ def split_into_chunks(text: str, chunk_chars: int) -> list[str]:
     count = math.ceil(len(text) / chunk_chars)
     target = math.ceil(len(text) / count)
 
+    # 目安が上限ぎりぎりになる場合は、1 個増やして割り直す。
+    #
+    # なぜ必要か:
+    #   目安が上限に近いと、「目安に達したら閉じる」より先に
+    #   上限での足切りが起きて、下の工夫が効かなくなる
+    #   （例: 4,933 文字なら 2 個・目安 2,467 で、2,421 + 2,389 + 123 になる）。
+    #   1 個増やせば目安が十分小さくなり、等分に収まる（3 個・1,645 文字ずつ）。
+    #   生成の回数は 1 回増えるが、偏って情報が落ちるよりはよい。
+    if target > chunk_chars * 0.95:
+        count += 1
+        target = math.ceil(len(text) / count)
+
+    # 「目安を超えない」ではなく「目安に達したら閉じる」にしている理由
+    # （セルフレビューで見つけた）:
+    #   文の区切りで詰めるので、目安ちょうどには収まらない。
+    #   超えないように詰めると各かたまりが目安より少し小さくなり、
+    #   その端数が積もって、最後に極端に小さいかたまりができる
+    #   （例: 5,000 文字が 2,481 + 2,406 + 113）。
+    #   これは、この関数が直そうとしている偏りそのもの。
+    #
+    #   目安に達した時点で閉じれば、各かたまりは目安ちょうどか少し上になり、
+    #   決めた個数に収まる。はみ出すのは 1 文ぶんなので、
+    #   上限（chunk_chars）だけは別に守る。
     chunks: list[str] = []
     current = ""
     for sentence in _split_sentences(text):
         for piece in _split_long_sentence(sentence, target):
-            # 最後のかたまりだけは、上限（chunk_chars）まで受け入れる。
-            #
-            # なぜ必要か:
-            #   文の区切りで詰めるので、各かたまりは目安よりわずかに小さくなる。
-            #   その端数が積もると、決めた個数に収まらず、
-            #   最後に極端に小さいかたまりが 1 つできてしまう（まさに直したかった形）。
-            limit = target if len(chunks) < count - 1 else chunk_chars
-            if current and len(current) + len(piece) > limit:
+            # 上限は必ず守る（モデルに一度に渡す量を抑えるための値のため）
+            if current and len(current) + len(piece) > chunk_chars:
                 chunks.append(current)
-                current = piece
-            else:
-                current += piece
+                current = ""
+            current += piece
+            # 最後のかたまりには残り全部を入れるので、ここでは閉じない
+            if len(current) >= target and len(chunks) < count - 1:
+                chunks.append(current)
+                current = ""
     if current:
         chunks.append(current)
     return chunks
