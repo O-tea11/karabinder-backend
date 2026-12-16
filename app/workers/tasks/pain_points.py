@@ -19,6 +19,8 @@
 import logging
 import sys
 
+from sqlalchemy import delete
+
 from app.core.config import get_settings
 from app.core.pain_points import extract_pain_points_from_summary
 from app.db.engine import SessionLocal
@@ -61,8 +63,20 @@ def extract_pain_points(conversation_id: int) -> str:
     points = extract_pain_points_from_summary(summary, settings=settings)
 
     with SessionLocal() as db:
-        # 読み直す理由は要約のジョブと同じ（生成の間に削除・編集されうる）
-        conversation = db.get(Conversation, conversation_id)
+        # 読み直す理由は要約のジョブと同じ（生成の間に削除・編集されうる）。
+        #
+        # 行をロックする理由（with_for_update）:
+        #   下で「要約が読んだときと同じか」を確かめてから課題を書き込む。
+        #   その間に録音の送り直しが要約を空にして課題を消すと、
+        #   このジョブが古い要約から作った課題を、そのあとで書いてしまう。
+        #   ロックしておけば、送り直しはこのジョブの commit まで待ち、
+        #   そのあとで（このジョブが書いた分も含めて）課題を消す（app/crud/conversation.py）。
+        #   送り直しが先にロックを取っていれば、こちらが待ち、空になった要約を見て保存しない。
+        #
+        # populate_existing=True: ロックを待っている間に書き換わった値を確実に読み直す
+        conversation = db.get(
+            Conversation, conversation_id, with_for_update=True, populate_existing=True
+        )
         if conversation is None:
             logger.warning("課題の抽出中に会話記録が削除されました: id=%s", conversation_id)
             return "会話記録が削除されました"
@@ -79,15 +93,22 @@ def extract_pain_points(conversation_id: int) -> str:
 
         # 全部入れ替える（PAIN-15）。
         #
-        # 消してから flush する理由:
-        #   SQLAlchemy は、同じ flush の中では INSERT を DELETE より先に流す。
+        # conversation.pain_points.clear() ではなく DB に DELETE を頼む理由:
+        #   リストから外して消すと、消えるのは「このセッションで読み込んだ課題」だけになる。
+        #   DB に「この会話の課題を全部」と頼めば、いつ書かれた行でも消せる
+        #   （録音の送り直しの側と同じ。app/crud/conversation.py）。
+        #
+        # DELETE を INSERT より先に流す理由:
         #   古い課題（position 0〜2）を残したまま新しい課題（position 0〜1）を足すと、
         #   (conversation_id, position) の一意制約（PAIN-06）に当たる。
-        #   先に DELETE だけを流しておけば、新しい行は空いた番号に入る
-        conversation.pain_points.clear()
-        db.flush()
-        conversation.pain_points.extend(
-            PainPoint(position=position, text=text) for position, text in enumerate(points)
+        #   db.execute の DELETE はその場で流れ、下の INSERT は commit のときに流れるので、
+        #   新しい行は空いた番号に入る
+        db.execute(delete(PainPoint).where(PainPoint.conversation_id == conversation_id))
+        # 読み込み済みのリストは古いので捨てる
+        db.expire(conversation, ["pain_points"])
+        db.add_all(
+            PainPoint(conversation_id=conversation_id, position=position, text=text)
+            for position, text in enumerate(points)
         )
         db.commit()
 

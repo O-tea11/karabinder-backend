@@ -82,8 +82,24 @@ _NUMBERED = re.compile(r"^[0-9０-９]+[.)．）]\s*")
 # 要約の行をそのまま写してくると、見出しまで付いてくる
 _LABEL = re.compile(r"^(相手の)?課題\s*[:：]\s*")
 
-# 「課題が無い」ことを表す本文。指示では「なし」とだけ書かせるが、言い換えてくることがある
-_NONE_WORDS = ("なし", "特になし", "無し", "特に無し")
+# 「課題が無い」ことを表す本文（PAIN-10）。指示では「なし」とだけ書かせるが、
+# 「課題なし」「該当なし」「特にない」「要約には課題が書かれていません」のように言い換えてくる。
+#
+# 行全体と照らし合わせる（fullmatch）理由:
+#   文末だけで判断すると、「予算がありません」「人が集まらない」のような
+#   本物の課題まで消える。「ない」「ありません」の前に何も無いか、
+#   あっても「課題（は/が）」「該当」だけのときに限って「課題が無い」と読む
+_NONE_STATEMENT = re.compile(
+    r"(?:.*(?:課題|該当)(?:は|が|も)?)?(?:特に)?"
+    r"(?:なし|無し|ない|無い|ありません|見当たりません|書かれていません|記載されていません)"
+    r"(?:です)?"
+)
+
+# 括弧の補足（「なし（課題の記載なし）」の後ろの部分）。「課題が無い」かを見るときだけ外す
+_PARENTHETICAL = re.compile(r"（[^）]*）|\([^)]*\)")
+
+# 罫線（Markdown の水平線 ---・***・===）。箇条書きの記号と同じ文字なので、先に捨てる
+_RULE_LINE = re.compile(r"^[-*=_\s]+$")
 
 # 検討の状況を表す行の終わり（PAIN-08）。
 # 「管理システムの導入を検討中」は相手の状況であって、困りごとではない。
@@ -107,11 +123,16 @@ def parse_pain_points(text: str) -> list[str]:
     """
     points: list[str] = []
     for raw_line in text.splitlines():
-        body = _bullet_body(raw_line.strip())
+        # Markdown の太字（**課題**・__採用__）を外す。残すと見出しが外れず、
+        # 「**相手の課題:**」が「*」の箇条書きとして読まれる
+        line = raw_line.strip().replace("**", "").replace("__", "")
+        if _RULE_LINE.match(line):
+            continue
+        body = _bullet_body(line)
         if body is None:
             continue
         body = _LABEL.sub("", body).rstrip("。．. ").strip()
-        if not body or body in _NONE_WORDS or body.endswith("ありません"):
+        if not body or _is_none_statement(body):
             continue
         if body.endswith(_CONSIDERING_ENDINGS):
             continue
@@ -123,6 +144,11 @@ def parse_pain_points(text: str) -> list[str]:
         if len(points) >= MAX_PAIN_POINTS:
             break
     return points
+
+
+def _is_none_statement(body: str) -> bool:
+    """「課題が無い」ことを言っているだけの行かどうか（PAIN-10）。"""
+    return _NONE_STATEMENT.fullmatch(_PARENTHETICAL.sub("", body).strip()) is not None
 
 
 def _bullet_body(line: str) -> str | None:

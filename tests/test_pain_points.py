@@ -14,10 +14,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from app.core import storage as storage_module
 from app.core.config import Settings, get_settings
 from app.core.ollama import OllamaError
 from app.core.pain_points import (
@@ -176,7 +177,24 @@ def test_parse_pain_points_limits_count_and_length() -> None:
     assert parse_pain_points(f"- {long_line}") == ["あ" * MAX_PAIN_POINT_CHARS]
 
 
-@pytest.mark.parametrize("text", ["なし", "- なし。", "特になし", "- 課題はありません"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "なし",
+        "- なし。",
+        "特になし",
+        "- 課題はありません",
+        "- 課題なし",
+        "- 該当なし",
+        "- 特にない",
+        "- 課題は書かれていません",
+        "- 要約には課題が書かれていません",
+        "- 見当たりません",
+        "- なし（課題の記載なし）",
+        "---",
+        "**相手の課題:**",
+    ],
+)
 def test_parse_pain_points_treats_none_as_empty(text: str) -> None:
     """「なし」とその言い換えを、課題として保存しないこと（PAIN-10、T-02）。"""
     assert parse_pain_points(text) == []
@@ -191,6 +209,24 @@ def test_parse_pain_points_drops_consideration_status() -> None:
     text = "- 在庫管理が手作業\n- 管理システムの導入を検討中\n- 外注を検討している"
 
     assert parse_pain_points(text) == ["在庫管理が手作業"]
+
+
+def test_parse_pain_points_keeps_real_pain_points_ending_in_negatives() -> None:
+    """「〜ません」「〜ない」で終わる本物の課題は残すこと。
+
+    「なし」の言い換えを捨てるときに、文末だけで判断すると
+    「予算がありません」「人が集まらない」のような課題まで消えてしまう。
+    """
+    text = "- 予算がありません\n- 人が集まらない\n- 採用が進みません"
+
+    assert parse_pain_points(text) == ["予算がありません", "人が集まらない", "採用が進みません"]
+
+
+def test_parse_pain_points_strips_markdown_emphasis() -> None:
+    """Markdown の太字（**・__）を外してから見出しと本文を読むこと。"""
+    text = "- **課題**: 在庫管理が手作業\n- __採用が進まない__"
+
+    assert parse_pain_points(text) == ["在庫管理が手作業", "採用が進まない"]
 
 
 def test_parse_pain_points_without_bullets_is_empty() -> None:
@@ -296,6 +332,52 @@ def test_upload_clears_pain_points(
     assert count == 0
 
 
+def test_upload_clears_pain_points_written_during_the_upload(
+    auth_client: TestClient,
+    db_session: Session,
+    audio_storage: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """録音の保存中に書き込まれた課題も、送り直しで消えること（PAIN-20）。
+
+    アップロードは、リクエストの最初に会話記録を読む（そのときに課題も読み込まれる）。
+    録音の保存（数秒）の間に、前の録音の抽出のジョブが新しい課題を書き込むことがある。
+    「読み込んだ課題」だけを消す作りだと、その課題が summary = NULL の横に残り、
+    画面に古い録音の課題が出る。
+
+    ここでは、録音を保存する処理の中で、ORM を通さずに行を 1 つ書き込んで再現する。
+    """
+    card_id = _create_card(auth_client)
+    conversation_id = _create_conversation(auth_client, card_id, summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["前からある課題"])
+    original_put = storage_module.put_object
+
+    def put_while_a_job_writes(*args: Any, **kwargs: Any) -> Any:
+        result = original_put(*args, **kwargs)
+        db_session.execute(
+            insert(PainPoint).values(
+                conversation_id=conversation_id, position=1, text="保存中に書かれた課題"
+            )
+        )
+        return result
+
+    monkeypatch.setattr(storage_module, "put_object", put_while_a_job_writes)
+
+    response = auth_client.post(
+        f"/conversations/{conversation_id}/audio",
+        files={"file": ("recording.bin", b"\x00\x00\x00\x20ftypM4A dummy", "audio/mp4")},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["pain_points"] == []
+    count = db_session.scalar(
+        select(func.count())
+        .select_from(PainPoint)
+        .where(PainPoint.conversation_id == conversation_id)
+    )
+    assert count == 0
+
+
 def test_deleting_conversation_deletes_pain_points(
     auth_client: TestClient, db_session: Session
 ) -> None:
@@ -358,6 +440,27 @@ def test_job_replaces_previous_pain_points(
     pain_points_task.extract_pain_points(conversation_id)
 
     assert _pain_points_of(auth_client, conversation_id) == ["新しい課題 1", "新しい課題 2"]
+
+
+def test_job_locks_the_conversation_before_replacing(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存の前に会話記録の行をロックすること（PAIN-16・PAIN-20）。
+
+    「要約が読んだときと同じか」を確かめてから書き込むまでの間に、
+    録音の送り直しが要約を空にして課題を消すと、ジョブがそのあとで
+    古い課題を書いてしまう。行をロックしておけば、送り直しはジョブが
+    書き終えるまで待ち、そのあとで課題を消す（app/crud/conversation.py）。
+    2 つの接続を同時に動かすテストは不安定になるので、ここでは
+    ロックの問い合わせ（SELECT ... FOR UPDATE）を出していることを確かめる。
+    """
+    _fake_extractor(monkeypatch, ["在庫管理が手作業"])
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    with count_selects() as statements:
+        pain_points_task.extract_pain_points(conversation_id)
+
+    assert any("FROM conversations" in s and "FOR UPDATE" in s for s in statements), statements
 
 
 def test_job_does_nothing_for_missing_conversation_or_summary(

@@ -15,11 +15,12 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.pain_point import PainPoint
 from app.schemas.conversation import ConversationCreate, ConversationUpdate
 
 
@@ -143,8 +144,22 @@ def set_conversation_audio_key(
     conversation.transcript = None
     conversation.summary = None
     # 課題も前の録音の要約から作ったものなので、一緒に消す（PAIN-20）。
-    # delete-orphan なので、リストから外せば SQLAlchemy が行を DELETE する
-    conversation.pain_points.clear()
+    #
+    # 先に flush する理由:
+    #   会話記録の UPDATE を先に流すと、この行のロックを取れる。
+    #   課題の抽出のジョブも保存の前に同じ行をロックする（app/workers/tasks/pain_points.py）ので、
+    #   ジョブが書き込んでいる最中ならここで待ち、ジョブが書き終えてから下の DELETE が流れる。
+    #   ロックを取ったあとのジョブは summary が空になったのを見て、保存せずに終わる。
+    #
+    # conversation.pain_points.clear() で消さない理由:
+    #   リストから外して消すと、消えるのは「リクエストの最初に読み込んだ課題」だけになる。
+    #   録音の保存（数秒）の間に、前の録音の抽出のジョブが新しい課題を書き込むことがあり、
+    #   それが summary = NULL の横に残ってしまう。DB に「この会話の課題を全部」と頼めば、
+    #   いつ書かれた行でも消せる
+    db.flush()
+    db.execute(delete(PainPoint).where(PainPoint.conversation_id == conversation.id))
+    # 読み込み済みのリストは古いので捨てる（commit のあとの refresh で読み直される）
+    db.expire(conversation, ["pain_points"])
     db.commit()
     db.refresh(conversation)
     return conversation
