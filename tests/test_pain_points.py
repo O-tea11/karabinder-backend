@@ -12,12 +12,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
+from app.core.ollama import OllamaError
+from app.core.pain_points import (
+    MAX_PAIN_POINT_CHARS,
+    MAX_PAIN_POINTS,
+    extract_pain_points_from_summary,
+    parse_pain_points,
+)
 from app.models.pain_point import PainPoint
 
 MET_AT = "2026-12-08T10:30:00+09:00"
@@ -71,6 +79,72 @@ def count_selects() -> Iterator[list[str]]:
         yield statements
     finally:
         event.remove(Engine, "before_cursor_execute", before_cursor_execute)
+
+
+# ================================================================ 出力の整え方（PAIN-11・LLM 不要）
+
+
+def test_parse_pain_points_keeps_bullets_only() -> None:
+    """前置き・末尾の「。」・重複を落とし、記号を問わず箇条書きを読むこと（T-04）。"""
+    text = "以下が課題です。\n- 在庫管理が手作業。\n・採用が進まない\n- 在庫管理が手作業\n"
+
+    assert parse_pain_points(text) == ["在庫管理が手作業", "採用が進まない"]
+
+
+def test_parse_pain_points_reads_numbered_lists() -> None:
+    """番号付きの一覧も箇条書きとして読むこと。
+
+    「- で始める」と指示しても、モデルは番号を振って返すことがある。
+    読めないと、課題が話されているのに 0 件になる。
+    """
+    assert parse_pain_points("1. 在庫管理が手作業\n2) 採用が進まない") == [
+        "在庫管理が手作業",
+        "採用が進まない",
+    ]
+
+
+def test_parse_pain_points_drops_labels() -> None:
+    """要約の書き方を引きずった「相手の課題:」などの見出しを外すこと。"""
+    assert parse_pain_points("- 相手の課題: 在庫管理が手作業\n- 課題：採用が進まない") == [
+        "在庫管理が手作業",
+        "採用が進まない",
+    ]
+
+
+def test_parse_pain_points_limits_count_and_length() -> None:
+    """6 件目以降を捨て、長すぎる行を切ること（PAIN-05・PAIN-11、T-04）。"""
+    many = "\n".join(f"- 課題 {i}" for i in range(1, 8))
+    assert parse_pain_points(many) == [f"課題 {i}" for i in range(1, MAX_PAIN_POINTS + 1)]
+
+    long_line = "あ" * 150
+    assert parse_pain_points(f"- {long_line}") == ["あ" * MAX_PAIN_POINT_CHARS]
+
+
+@pytest.mark.parametrize("text", ["なし", "- なし。", "特になし", "- 課題はありません"])
+def test_parse_pain_points_treats_none_as_empty(text: str) -> None:
+    """「なし」とその言い換えを、課題として保存しないこと（PAIN-10、T-02）。"""
+    assert parse_pain_points(text) == []
+
+
+def test_parse_pain_points_without_bullets_is_empty() -> None:
+    """箇条書きが 1 行も無い出力は 0 件にすること（PAIN-11、T-05）。
+
+    要約（SUM-09）と違って先頭の行を使う逃げ道を置かない。
+    「なし」の言い換えを課題として保存してしまうため。
+    """
+    assert parse_pain_points("在庫管理が手作業だそうです") == []
+
+
+def test_extract_reports_an_unreachable_ollama() -> None:
+    """Ollama に接続できないとき、空の一覧ではなく例外にすること（PAIN-18、T-11）。
+
+    空で返すと「課題が無かった」と区別できず、そのまま 0 件で保存されてしまう。
+    9 番ポート（discard）は使われていないので、接続はすぐに断られる。
+    """
+    broken = get_settings().model_copy(update={"ollama_url": "http://127.0.0.1:9"})
+
+    with pytest.raises(OllamaError):
+        extract_pain_points_from_summary(SUMMARY, settings=broken)
 
 
 # ================================================================ API（PAIN-21・PAIN-22）

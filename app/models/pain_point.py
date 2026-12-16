@@ -22,15 +22,13 @@ from typing import TYPE_CHECKING
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.pain_points import MAX_PAIN_POINT_CHARS
 from app.db.base import Base
 
 if TYPE_CHECKING:
     # 型の注釈にだけ使う。実行時に import すると、
     # conversation.py もこのファイルを参照しているため循環 import になる
     from app.models.conversation import Conversation
-
-# 1 件の課題の長さの上限（文字）。抽出のときにこの長さで切ってから保存する（PAIN-11）
-PAIN_POINT_MAX_LENGTH = 100
 
 
 class PainPoint(Base):
@@ -63,12 +61,12 @@ class PainPoint(Base):
     #   モデルが出した順（話の中での重みの順になりやすい）を、意味のある値として残す
     position: Mapped[int]
 
-    # 課題の文。抽出のときに長さを切ってから入れる（PAIN-11）。
+    # 課題の文。抽出のときに MAX_PAIN_POINT_CHARS（100 文字）で切ってから入れる（PAIN-11）。
     #
     # Text ではなく String(100) にしている理由:
     #   会話記録の summary などと違い、「短い 1 文」であることが仕様で決まっている。
     #   上限を DB にも書いておくと、整える処理を通さずに書き込んだときに気づける
-    text: Mapped[str] = mapped_column(String(PAIN_POINT_MAX_LENGTH))
+    text: Mapped[str] = mapped_column(String(MAX_PAIN_POINT_CHARS))
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
