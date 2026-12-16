@@ -182,6 +182,17 @@ def test_parse_pain_points_treats_none_as_empty(text: str) -> None:
     assert parse_pain_points(text) == []
 
 
+def test_parse_pain_points_drops_consideration_status() -> None:
+    """「〜を検討中」の行を課題として残さないこと（PAIN-08）。
+
+    要約には検討の状況も書かれている。プロンプトで書かないよう指示しても、
+    qwen2.5:3b は「管理システムの導入を検討中」を課題として出した（docs/19-pain-points.md §6）。
+    """
+    text = "- 在庫管理が手作業\n- 管理システムの導入を検討中\n- 外注を検討している"
+
+    assert parse_pain_points(text) == ["在庫管理が手作業"]
+
+
 def test_parse_pain_points_without_bullets_is_empty() -> None:
     """箇条書きが 1 行も無い出力は 0 件にすること（PAIN-11、T-05）。
 
