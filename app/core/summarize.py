@@ -22,8 +22,7 @@ import logging
 import math
 import re
 
-import httpx
-
+from app.core import ollama
 from app.core.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
@@ -355,55 +354,18 @@ def _clean_part(text: str) -> str:
 def _chat(prompt: str, settings: Settings, *, num_ctx: int) -> str:
     """Ollama に 1 回問い合わせて、返ってきた文章を返す。
 
-    stream=False にしている理由:
-        Ollama は既定で生成を少しずつ返す（ストリーミング）。
-        ここでは全部できてから使うので、受け取るのを 1 回にする方が簡単。
+    問い合わせそのものは app/core/ollama.py にある（課題の抽出と共通）。
+    ここでは要約の生成の設定を渡し、失敗を SummarizationError に変えるだけにする。
+    要約の側の呼び出し元とテストが SummarizationError を前提にしているため。
     """
-    payload = {
-        "model": settings.summary_model,
-        "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ],
-        "stream": False,
-        "options": {
-            "temperature": _TEMPERATURE,
-            "num_predict": _NUM_PREDICT,
-            "num_ctx": num_ctx,
-        },
-    }
-    url = f"{settings.ollama_url.rstrip('/')}/api/chat"
     try:
-        response = httpx.post(url, json=payload, timeout=settings.summary_request_timeout_seconds)
-    except httpx.HTTPError as exc:
-        # 接続できない・時間切れ。Ollama が起動していないことが多い
-        raise SummarizationError(
-            f"Ollama に接続できません（{settings.ollama_url}）: {type(exc).__name__}"
-        ) from exc
-
-    if response.status_code != httpx.codes.OK:
-        # 本文をそのまま載せない（プロンプト＝会話の中身が含まれうるため）。
-        # Ollama はエラーを {"error": "..."} で返すので、その短い文言だけを取り出す
-        detail = _error_message(response)
-        raise SummarizationError(
-            f"Ollama がエラーを返しました（HTTP {response.status_code}）: {detail}"
+        return ollama.chat(
+            prompt,
+            settings,
+            system=_SYSTEM_PROMPT,
+            num_ctx=num_ctx,
+            num_predict=_NUM_PREDICT,
+            temperature=_TEMPERATURE,
         )
-
-    content = response.json().get("message", {}).get("content", "")
-    if not isinstance(content, str) or not content.strip():
-        raise SummarizationError("Ollama の応答に要約が含まれていません")
-    return content
-
-
-def _error_message(response: httpx.Response) -> str:
-    """Ollama のエラー応答から、短い説明だけを取り出す。
-
-    モデルが用意されていない場合の文言（"model ... not found" など）が入るので、
-    そのままログと例外に載せると、何をすればよいかが分かる
-    （`docker compose exec ollama ollama pull <モデル名>`）。
-    """
-    try:
-        message = response.json().get("error", "")
-    except ValueError:
-        return "（応答を読み取れませんでした）"
-    return str(message)[:200] if message else "（内容なし）"
+    except ollama.OllamaError as exc:
+        raise SummarizationError(str(exc)) from exc
