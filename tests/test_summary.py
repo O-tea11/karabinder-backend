@@ -47,7 +47,9 @@ FAKE_SUMMARY = (
 
 
 @pytest.fixture
-def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+def worker_session(
+    db_session: Session, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ジョブが開く DB セッションを、テストのセッションに差し替える。
 
     理由は tests/test_transcription.py の同名のフィクスチャと同じ
@@ -60,6 +62,9 @@ def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
         yield db_session
 
     monkeypatch.setattr(summarize_task, "SessionLocal", session_factory)
+    # 要約を保存すると、ジョブは課題の抽出のジョブを積む（docs/specs/pain-points.md PAIN-12）。
+    # 自分で get_settings() を呼ぶので、差し替えないと開発用の Redis（DB 0）に積んでしまう
+    monkeypatch.setattr(summarize_task, "get_settings", lambda: job_settings)
 
 
 @pytest.fixture

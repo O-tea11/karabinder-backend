@@ -28,7 +28,10 @@ from app.core.pain_points import (
 )
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.queue import get_queue
 from app.workers.tasks import pain_points as pain_points_task
+from app.workers.tasks import summarize as summarize_task
+from tests.auth_helpers import LoggedInUser
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
@@ -416,3 +419,81 @@ def test_job_fails_when_ollama_is_unreachable(
     with pytest.raises(OllamaError):
         pain_points_task.extract_pain_points(conversation_id)
     assert _pain_points_of(auth_client, conversation_id) == []
+
+
+# ======================================================== 要約からの連携（PAIN-12・PAIN-13）
+
+
+@pytest.fixture
+def summary_worker(
+    db_session: Session, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """要約のジョブを、テストの DB・テスト用の Redis（DB 15）・決まった要約で動かす。
+
+    get_settings を差し替える理由:
+        要約のジョブは自分で get_settings() を呼び、その redis_url に抽出のジョブを積む。
+        差し替えないと、開発用の Redis（DB 0）に積んでしまう。
+    """
+
+    @contextmanager
+    def session_factory() -> Iterator[Session]:
+        yield db_session
+
+    monkeypatch.setattr(summarize_task, "SessionLocal", session_factory)
+    monkeypatch.setattr(summarize_task, "get_settings", lambda: job_settings)
+    monkeypatch.setattr(
+        summarize_task,
+        "summarize_transcript",
+        lambda transcript, *, settings=None: SUMMARY,
+    )
+
+
+def _pain_point_jobs(settings: Settings) -> list[Any]:
+    """キューに積まれた抽出のジョブだけを取り出す。"""
+    return [
+        job
+        for job in get_queue(settings).get_jobs()
+        if job.func_name == "app.workers.tasks.pain_points.extract_pain_points"
+    ]
+
+
+def test_summary_job_enqueues_the_pain_points_job(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    summary_worker: None,
+) -> None:
+    """要約を保存したら、名刺の持ち主の user_id で抽出のジョブを積むこと（PAIN-12・PAIN-13、T-09）。
+
+    持ち主を引き継がないと、GET /jobs/{id} で誰も結果を見られない（JOB-03）。
+    """
+    conversation_id = _create_conversation(
+        auth_client, _create_card(auth_client), transcript="在庫管理が手作業だそうです。"
+    )
+
+    summarize_task.summarize_conversation(conversation_id)
+
+    jobs = _pain_point_jobs(job_settings)
+    assert len(jobs) == 1
+    assert jobs[0].args == (conversation_id,)
+    assert jobs[0].meta["user_id"] == logged_in_user.id
+
+
+def test_summary_job_does_not_enqueue_when_not_saved(
+    auth_client: TestClient, job_settings: Settings, summary_worker: None
+) -> None:
+    """要約を保存しなかったときは、抽出のジョブを積まないこと（PAIN-12、T-10）。
+
+    手で書かれた要約を残した（SUM-15）ときに抜き出し直すのは、
+    「要約を手で直しても抜き出し直さない」（仕様 §1.2）の範囲を超える。
+    """
+    conversation_id = _create_conversation(
+        auth_client,
+        _create_card(auth_client),
+        transcript="在庫管理が手作業だそうです。",
+        summary="- 手で書いた要約",
+    )
+
+    summarize_task.summarize_conversation(conversation_id)
+
+    assert _pain_point_jobs(job_settings) == []

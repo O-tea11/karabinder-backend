@@ -19,10 +19,14 @@
 import logging
 import sys
 
+from redis.exceptions import RedisError
+
 from app.core.config import get_settings
 from app.core.summarize import summarize_transcript
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.workers.queue import enqueue
+from app.workers.tasks.pain_points import extract_pain_points
 
 logger = logging.getLogger(__name__)
 
@@ -90,14 +94,39 @@ def summarize_conversation(conversation_id: int) -> str:
             return "すでに要約があるため保存しませんでした"
         conversation.summary = summary
         db.commit()
+        # 抽出のジョブを積む人（PAIN-13）。
+        #
+        # 名刺の持ち主から読む理由:
+        #   このジョブは引数に user_id を持たない（SUM の仕様で会話記録の ID だけ）。
+        #   会話記録 → 名刺 とたどれば持ち主が決まる（CONV-03）ので、
+        #   引数を増やさずに、積んだ人を引き継げる
+        owner_id = conversation.card.owner_id
 
     logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
+
+    # 課題の抽出のジョブを積む（PAIN-12）。
+    #
+    # ここで積む理由:
+    #   抽出の材料は要約なので、保存できたときにだけ積む
+    #   （文字起こし → 要約 のつなぎと同じ考え方）。
+    #   時間の上限は既定のまま（PAIN-14）。
+    #
+    # settings を渡す理由は文字起こしのジョブと同じ
+    # （テストがこのモジュールの get_settings を差し替えるだけで、テスト用の Redis に積ませられる）
+    try:
+        enqueue(extract_pain_points, conversation_id, user_id=owner_id, settings=settings)
+    except RedisError:
+        # 要約の保存は終わっているので、ジョブ全体は成功として扱う。
+        # 抽出は `uv run python -m app.workers.tasks.pain_points <ID> <ユーザーID>` で積み直せる
+        logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
+        return f"{len(summary)} 文字（課題の抽出のジョブは積めませんでした）"
+
     return f"{len(summary)} 文字"
 
 
 if __name__ == "__main__":
     # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    from app.workers.queue import enqueue
+    # （enqueue は、課題の抽出のジョブを積むためにモジュールの先頭で import 済み）
     from app.workers.tasks.summarize import (
         summarize_conversation as importable_summarize,
     )
