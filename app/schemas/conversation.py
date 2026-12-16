@@ -137,6 +137,23 @@ class ConversationSummaryRead(BaseModel):
     met_at: datetime = Field(description="会った日時")
     event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
     summary: str | None = Field(default=None, description="要約")
+    # 要約から抜き出した、相手の課題（#27。docs/specs/pain-points.md PAIN-21）。
+    #
+    # 既定値を付けない理由:
+    #   既定値があると、生成される型が pain_points?: string[] になり、
+    #   フロントが「無いかもしれない」前提で書く必要が出る。
+    #   課題が無い会話でも空の配列を必ず返す（CardDetailRead.conversations と同じ考え方）。
+    #
+    # 文字列の配列にしている理由:
+    #   課題は抽出のジョブが書くだけで、API からは 1 件ずつ編集しない（仕様 §1.2）。
+    #   id を返しても使い道が無いので、表示に要る文だけを返す
+    pain_points: list[str] = Field(
+        description=(
+            "要約から抜き出した、相手が抱えている課題（会話の中での並び順）。"
+            "課題が話されていない・まだ抜き出していない場合は空の配列"
+        ),
+        examples=[["在庫管理が手作業", "採用が進まない"]],
+    )
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
 
@@ -145,6 +162,21 @@ class ConversationSummaryRead(BaseModel):
     # キーを外に出さない理由: 利用者が知る必要がなく、
     # ストレージの中の配置を見せないため（名刺画像と同じ。IMG-05）
     audio_key: str | None = Field(default=None, exclude=True)
+
+    @field_validator("pain_points", mode="before")
+    @classmethod
+    def _pain_point_texts(cls, value: object) -> object:
+        """モデルの PainPoint の並びを、文の並びに変える。
+
+        なぜ要るか:
+            from_attributes で読むと、conversation.pain_points は
+            PainPoint オブジェクトのリストとして渡ってくる。
+            API で返したいのは文だけなので、ここで text を取り出す。
+            すでに文字列のもの（テストなどで dict から作る場合）はそのまま通す。
+        """
+        if isinstance(value, list):
+            return [getattr(item, "text", item) for item in value]
+        return value
 
     @computed_field(  # type: ignore[prop-decorator]
         description=(

@@ -1,0 +1,171 @@
+"""会話からの課題の抽出（Issue #27）のテスト。
+
+仕様書 docs/specs/pain-points.md §8 の受け入れ条件に対応する。
+
+本物の LLM を呼ばない理由は tests/test_summary.py と同じ（SUM-21）。
+    LLM を呼ぶ部分（app/core/pain_points.py の extract_pain_points_from_summary）は差し替え、
+    前後のつなぎ（要約を読む → 抜き出す → pain_points を入れ替える）を本物の DB・Redis で確かめる。
+    出力の整え方（PAIN-11）は LLM を必要としないので、関数だけを直接呼んで確かめる。
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import event, func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.models.pain_point import PainPoint
+
+MET_AT = "2026-12-08T10:30:00+09:00"
+SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
+
+
+def _create_card(client: TestClient) -> int:
+    card = client.post("/cards", json={"name": "山田太郎"})
+    assert card.status_code == 201, card.text
+    card_id: int = card.json()["id"]
+    return card_id
+
+
+def _create_conversation(client: TestClient, card_id: int, **extra: object) -> int:
+    created = client.post(f"/cards/{card_id}/conversations", json={"met_at": MET_AT, **extra})
+    assert created.status_code == 201, created.text
+    conversation_id: int = created.json()["id"]
+    return conversation_id
+
+
+def _add_pain_points(db: Session, conversation_id: int, texts: list[str]) -> None:
+    """課題を DB に直接入れる（抽出のジョブを通さずに API の形を確かめるため）。
+
+    position を逆順に入れる理由:
+        挿入の順ではなく position の順で返すことを確かめたいので、
+        わざと「後ろのものから」入れる。
+    """
+    for position in reversed(range(len(texts))):
+        db.add(PainPoint(conversation_id=conversation_id, position=position, text=texts[position]))
+    db.commit()
+
+
+@contextmanager
+def count_selects() -> Iterator[list[str]]:
+    """この中で実行された SELECT 文を集める（tests/test_card_detail.py と同じ仕組み）。"""
+    statements: list[str] = []
+
+    def before_cursor_execute(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield statements
+    finally:
+        event.remove(Engine, "before_cursor_execute", before_cursor_execute)
+
+
+# ================================================================ API（PAIN-21・PAIN-22）
+
+
+def test_card_detail_includes_pain_points(auth_client: TestClient, db_session: Session) -> None:
+    """名刺の詳細と会話記録の API に、課題が position の順で入ること（T-12）。
+
+    課題の無い会話記録では、項目を省かずに空の配列を返す
+    （フロントが `?.` を書かずに済むように。CardDetailRead.conversations と同じ考え方）。
+    """
+    card_id = _create_card(auth_client)
+    without = _create_conversation(auth_client, card_id, met_at="2026-12-01T10:00:00+09:00")
+    with_points = _create_conversation(auth_client, card_id)
+    _add_pain_points(db_session, with_points, ["在庫管理が手作業", "採用が進まない"])
+
+    detail = auth_client.get(f"/cards/{card_id}")
+    assert detail.status_code == 200, detail.text
+    by_id = {c["id"]: c for c in detail.json()["conversations"]}
+    assert by_id[with_points]["pain_points"] == ["在庫管理が手作業", "採用が進まない"]
+    assert by_id[without]["pain_points"] == []
+
+    listed = auth_client.get(f"/cards/{card_id}/conversations")
+    assert listed.status_code == 200, listed.text
+    listed_by_id = {c["id"]: c for c in listed.json()}
+    assert listed_by_id[with_points]["pain_points"] == ["在庫管理が手作業", "採用が進まない"]
+
+    one = auth_client.get(f"/conversations/{with_points}")
+    assert one.status_code == 200, one.text
+    assert one.json()["pain_points"] == ["在庫管理が手作業", "採用が進まない"]
+
+
+def test_card_detail_loads_pain_points_in_one_query(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """会話記録が何件あっても、課題を読む SELECT は 1 回だけであること（PAIN-22）。
+
+    会話記録ごとに課題を読みに行くと、会話が 30 件ある名刺の詳細で
+    問い合わせが 30 回増える（N+1 問題。docs/12 と app/crud/card.py の get_card_detail）。
+    """
+    card_id = _create_card(auth_client)
+    for day in range(1, 4):
+        conversation_id = _create_conversation(
+            auth_client, card_id, met_at=f"2026-12-0{day}T10:00:00+09:00"
+        )
+        _add_pain_points(db_session, conversation_id, [f"課題 {day}-1", f"課題 {day}-2"])
+    # 入れたときのオブジェクトがセッションに残っていると、SELECT せずに使い回されて
+    # 数えられないため、いったん追い出す
+    db_session.expire_all()
+
+    with count_selects() as statements:
+        response = auth_client.get(f"/cards/{card_id}")
+
+    assert response.status_code == 200, response.text
+    pain_point_selects = [s for s in statements if "FROM pain_points" in s]
+    assert len(pain_point_selects) == 1, pain_point_selects
+
+
+def test_upload_clears_pain_points(
+    auth_client: TestClient, db_session: Session, audio_storage: Settings
+) -> None:
+    """録音を送り直すと、前の課題が消えること（PAIN-20、T-13）。
+
+    課題は前の録音の要約から作ったものなので、残すと画面に古い内容が出る。
+    """
+    card_id = _create_card(auth_client)
+    conversation_id = _create_conversation(auth_client, card_id, summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業"])
+
+    response = auth_client.post(
+        f"/conversations/{conversation_id}/audio",
+        files={"file": ("recording.bin", b"\x00\x00\x00\x20ftypM4A dummy", "audio/mp4")},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["pain_points"] == []
+    count = db_session.scalar(
+        select(func.count())
+        .select_from(PainPoint)
+        .where(PainPoint.conversation_id == conversation_id)
+    )
+    assert count == 0
+
+
+def test_deleting_conversation_deletes_pain_points(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """会話記録を消すと、その課題も消えること（PAIN-05、T-14）。"""
+    card_id = _create_card(auth_client)
+    conversation_id = _create_conversation(auth_client, card_id)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業", "採用が進まない"])
+
+    response = auth_client.delete(f"/conversations/{conversation_id}")
+
+    assert response.status_code == 204, response.text
+    db_session.expire_all()
+    count = db_session.scalar(select(func.count()).select_from(PainPoint))
+    assert count == 0

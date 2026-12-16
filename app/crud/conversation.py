@@ -127,7 +127,7 @@ def set_conversation_audio_key(
         この関数の呼び出し元だけ見れば追える
         （名刺画像の set_card_image_key と同じ）。
 
-    transcript と summary を消す理由（TRN-18、SUM-16）:
+    transcript と summary（と、そこから抜き出した課題）を消す理由（TRN-18、SUM-16、PAIN-20）:
         録音が差し替わると、前の文字起こしも、そこから作った要約も、
         その録音の内容ではなくなる。残しておくと、画面には古い録音の
         文字起こしと要約が出たままになる。
@@ -142,6 +142,9 @@ def set_conversation_audio_key(
     conversation.audio_key = audio_key
     conversation.transcript = None
     conversation.summary = None
+    # 課題も前の録音の要約から作ったものなので、一緒に消す（PAIN-20）。
+    # delete-orphan なので、リストから外せば SQLAlchemy が行を DELETE する
+    conversation.pain_points.clear()
     db.commit()
     db.refresh(conversation)
     return conversation
