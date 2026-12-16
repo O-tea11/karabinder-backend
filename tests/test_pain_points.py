@@ -8,7 +8,7 @@
     出力の整え方（PAIN-11）は LLM を必要としないので、関数だけを直接呼んで確かめる。
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -26,10 +26,63 @@ from app.core.pain_points import (
     extract_pain_points_from_summary,
     parse_pain_points,
 )
+from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.tasks import pain_points as pain_points_task
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
+
+
+@pytest.fixture
+def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ジョブが開く DB セッションを、テストのセッションに差し替える。
+
+    理由は tests/test_summary.py の同名のフィクスチャと同じ
+    （worker は SessionLocal で自分でセッションを開くので、
+    コミットしていないテストのデータが見えない）。
+    """
+
+    @contextmanager
+    def session_factory() -> Iterator[Session]:
+        yield db_session
+
+    monkeypatch.setattr(pain_points_task, "SessionLocal", session_factory)
+
+
+class FakeExtractor:
+    """課題の抽出を、決まった一覧を返すものに差し替える（SUM-21 と同じ考え方）。
+
+    received には渡された要約を記録する。
+    ジョブが「DB から読んだ要約を渡している」ことを確かめるために使う。
+    before_return を渡すと、返す直前に呼ぶ（生成の間に要約が変わる場面を作るため）。
+    """
+
+    def __init__(self, result: list[str]) -> None:
+        self.result = result
+        self.received: list[str] = []
+        self.before_return: Callable[[], None] | None = None
+
+    def __call__(self, summary: str, *, settings: Settings | None = None) -> list[str]:
+        self.received.append(summary)
+        if self.before_return is not None:
+            self.before_return()
+        return self.result
+
+
+def _fake_extractor(monkeypatch: pytest.MonkeyPatch, result: list[str]) -> FakeExtractor:
+    """差し替える先をジョブのモジュールの名前にする理由は tests/test_summary.py と同じ
+    （from ... import で取り込んだ名前は、取り込んだ側に束縛される）。"""
+    fake = FakeExtractor(result)
+    monkeypatch.setattr(pain_points_task, "extract_pain_points_from_summary", fake)
+    return fake
+
+
+def _pain_points_of(client: TestClient, conversation_id: int) -> list[str]:
+    response = client.get(f"/conversations/{conversation_id}")
+    assert response.status_code == 200, response.text
+    points: list[str] = response.json()["pain_points"]
+    return points
 
 
 def _create_card(client: TestClient) -> int:
@@ -243,3 +296,123 @@ def test_deleting_conversation_deletes_pain_points(
     db_session.expire_all()
     count = db_session.scalar(select(func.count()).select_from(PainPoint))
     assert count == 0
+
+
+# ================================================================ ジョブ（PAIN-15〜PAIN-19）
+
+
+def test_job_saves_pain_points_in_order(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ジョブが要約を読み、課題を並び順どおりに保存すること（PAIN-15、T-01）。"""
+    fake = _fake_extractor(monkeypatch, ["在庫管理が手作業", "採用が進まない"])
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    result = pain_points_task.extract_pain_points(conversation_id)
+
+    assert result == "2 件"
+    assert fake.received == [SUMMARY]
+    assert _pain_points_of(auth_client, conversation_id) == ["在庫管理が手作業", "採用が進まない"]
+
+
+def test_job_saves_nothing_when_there_are_no_pain_points(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """課題が無ければ 0 件になり、ジョブは成功すること（PAIN-07、T-02）。"""
+    _fake_extractor(monkeypatch, [])
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    assert pain_points_task.extract_pain_points(conversation_id) == "0 件"
+    assert _pain_points_of(auth_client, conversation_id) == []
+
+
+def test_job_replaces_previous_pain_points(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """もう一度動かすと、前の課題が全部入れ替わること（PAIN-15、T-03）。
+
+    前の課題の position（0〜2）と新しい課題の position（0〜1）が重なる。
+    古い行を消す前に新しい行を足すと、(conversation_id, position) の一意制約に当たる。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["古い課題 1", "古い課題 2", "古い課題 3"])
+    _fake_extractor(monkeypatch, ["新しい課題 1", "新しい課題 2"])
+
+    pain_points_task.extract_pain_points(conversation_id)
+
+    assert _pain_points_of(auth_client, conversation_id) == ["新しい課題 1", "新しい課題 2"]
+
+
+def test_job_does_nothing_for_missing_conversation_or_summary(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """会話記録が無い・要約が無い場合は、抽出せずに成功として終わること（PAIN-17、T-06）。"""
+    fake = _fake_extractor(monkeypatch, ["在庫管理が手作業"])
+    without_summary = _create_conversation(auth_client, _create_card(auth_client))
+
+    assert pain_points_task.extract_pain_points(999_999) == "会話記録が見つかりません"
+    assert pain_points_task.extract_pain_points(without_summary) == "要約がありません"
+    assert fake.received == []
+    assert _pain_points_of(auth_client, without_summary) == []
+
+
+def test_job_does_not_save_when_summary_changed(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """生成の間に要約が変わっていたら保存しないこと（PAIN-16、T-07）。
+
+    録音が送り直された・要約が手で直された場合、読んだ要約から作った課題は
+    今の要約の内容ではない。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    fake = _fake_extractor(monkeypatch, ["在庫管理が手作業"])
+
+    def edit_summary() -> None:
+        conversation = db_session.get(Conversation, conversation_id)
+        assert conversation is not None
+        conversation.summary = "- 手で直した要約"
+        db_session.commit()
+
+    fake.before_return = edit_summary
+
+    result = pain_points_task.extract_pain_points(conversation_id)
+
+    assert result == "要約が変わったため保存しませんでした"
+    assert _pain_points_of(auth_client, conversation_id) == []
+
+
+def test_job_result_does_not_contain_pain_points(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ジョブの戻り値に課題の本文が含まれないこと（PAIN-19、T-08）。
+
+    戻り値は Redis に残り、GET /jobs/{id} で返る（JOB-11）。
+    """
+    _fake_extractor(monkeypatch, ["在庫管理が手作業"])
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    result = pain_points_task.extract_pain_points(conversation_id)
+
+    assert "在庫管理" not in result
+
+
+def test_job_fails_when_ollama_is_unreachable(
+    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ollama に接続できないとき、ジョブが失敗すること（PAIN-18、T-11）。
+
+    例外が外に出れば、RQ がジョブを failed にする。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    broken = get_settings().model_copy(update={"ollama_url": "http://127.0.0.1:9"})
+    monkeypatch.setattr(pain_points_task, "get_settings", lambda: broken)
+
+    with pytest.raises(OllamaError):
+        pain_points_task.extract_pain_points(conversation_id)
+    assert _pain_points_of(auth_client, conversation_id) == []
