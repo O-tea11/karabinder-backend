@@ -30,6 +30,7 @@ from app.workers.tasks.classify import (
     CLASSIFY_TIMEOUT_SECONDS,
     classify_conversation,
 )
+from app.workers.tasks.pain_points import extract_pain_points
 
 logger = logging.getLogger(__name__)
 
@@ -104,16 +105,21 @@ def summarize_conversation(conversation_id: int, user_id: int) -> str:
 
     logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
 
-    # タグと業界の推定のジョブを積む（ATG-03）。
+    # 要約を材料にするジョブを 2 つ積む（タグと業界の推定 ATG-03、課題の抽出 PAIN-12）。
     #
     # ここで積む理由:
-    #   推定の材料は要約なので、保存できたときにだけ積む。
+    #   どちらも材料は要約なので、保存できたときにだけ積む。
     #   保存しなかったとき（手で書かれていた・削除された）は積まない。
     #
     # 積めなかったときに失敗にしない理由:
     #   要約の保存は終わっているので、ジョブ全体は成功として扱う。
-    #   推定は `uv run python -m app.workers.tasks.classify <ID> <ユーザーID>` で積み直せる
+    #   それぞれ `uv run python -m app.workers.tasks.classify <ID> <ユーザーID>`、
+    #   `uv run python -m app.workers.tasks.pain_points <ID> <ユーザーID>` で積み直せる
     #   （文字起こしのジョブが要約のジョブを積むときと同じ扱い。TRN-19）
+    #
+    # 1 つずつ try にする理由:
+    #   片方を積めなかったからといって、もう片方まで積まないと、直す手間が増えるだけになる
+    not_enqueued: list[str] = []
     try:
         enqueue(
             classify_conversation,
@@ -125,14 +131,22 @@ def summarize_conversation(conversation_id: int, user_id: int) -> str:
         )
     except RedisError:
         logger.exception("推定のジョブを積めませんでした: id=%s", conversation_id)
-        return f"{len(summary)} 文字（推定のジョブは積めませんでした）"
+        not_enqueued.append("推定")
+    try:
+        # 時間の上限は既定のまま（PAIN-14）
+        enqueue(extract_pain_points, conversation_id, user_id=user_id, settings=settings)
+    except RedisError:
+        logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
+        not_enqueued.append("課題の抽出")
+    if not_enqueued:
+        return f"{len(summary)} 文字（{'・'.join(not_enqueued)}のジョブは積めませんでした）"
 
     return f"{len(summary)} 文字"
 
 
 if __name__ == "__main__":
     # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    from app.workers.queue import enqueue
+    # （enqueue は、要約のあとのジョブを積むためにモジュールの先頭で import 済み）
     from app.workers.tasks.summarize import (
         summarize_conversation as importable_summarize,
     )

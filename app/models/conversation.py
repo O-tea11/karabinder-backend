@@ -19,12 +19,18 @@ owner_id を持たない理由:
 """
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 from app.models.card import Card
+
+if TYPE_CHECKING:
+    # 型の注釈にだけ使う。pain_point.py もこのファイルを参照するので、
+    # 実行時に import すると循環 import になる
+    from app.models.pain_point import PainPoint
 
 
 class Conversation(Base):
@@ -112,6 +118,28 @@ class Conversation(Base):
     # 片方を書き換えると、もう片方も Python 上で揃う
     # （DB の外部キーだけでは、読み込み済みのオブジェクトは揃わない）
     card: Mapped[Card] = relationship(back_populates="conversations")
+
+    # この会話から抜き出した課題（#27。docs/specs/pain-points.md）。
+    #
+    # lazy="selectin" にする理由（PAIN-22）:
+    #   課題は、会話記録を返す API のすべて（名刺の詳細・会話記録の一覧・1 件取得）で
+    #   返す。selectin にしておくと、会話記録を何件読んでも
+    #   「その会話記録の課題をまとめて 1 回で読む」SELECT が 1 回増えるだけで済む。
+    #   呼ぶ側ごとに selectinload を書き足す作りだと、書き忘れた API だけが
+    #   会話記録の件数ぶん問い合わせる（N+1）ことになる。
+    #
+    # order_by: 指定しないと並び順が DB の都合になる。モデルが出した順（position）で返す。
+    # cascade="all, delete-orphan": 抽出のジョブが課題を入れ替えるとき、
+    #   リストから外した課題を SQLAlchemy が DELETE する。
+    # passive_deletes=True: 会話記録を消したときの課題は、DB の ON DELETE CASCADE が消す
+    #   （SQLAlchemy が先に 1 行ずつ DELETE しない）
+    pain_points: Mapped[list["PainPoint"]] = relationship(
+        back_populates="conversation",
+        order_by="PainPoint.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        lazy="selectin",
+    )
 
     def __repr__(self) -> str:
         """デバッグ時に中身が分かる表示にする。"""

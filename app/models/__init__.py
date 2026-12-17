@@ -21,6 +21,7 @@ from app.db.base import Base
 from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.note import Note
+from app.models.pain_point import PainPoint
 from app.models.tag import CardTag, Tag
 from app.models.user import User
 
@@ -33,4 +34,4 @@ from app.models.user import User
 #   モデルのクラスは import されて初めて Base に登録されるため、
 #   どこからも import されていないモデルは Alembic に見えず、
 #   マイグレーションを生成しても「テーブルを削除する」差分が出てしまう。
-__all__ = ["Base", "Card", "CardTag", "Conversation", "Note", "Tag", "User"]
+__all__ = ["Base", "Card", "CardTag", "Conversation", "Note", "PainPoint", "Tag", "User"]
