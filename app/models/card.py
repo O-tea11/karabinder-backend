@@ -12,7 +12,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
     from app.models.note import Note
-    from app.models.tag import Tag
+    from app.models.tag import CardTag, Tag
 
 
 class Card(Base):
@@ -203,6 +203,20 @@ class Card(Base):
         order_by='Tag.name.collate("C")',
         passive_deletes=True,
     )
+
+    # タグの付与（card_tags の行）そのもの。API が source を返すために使う（ATG-21）。
+    #
+    # tags と両方ある理由:
+    #   tags は「付いているタグの一覧」で、絞り込み（?tag=）や並び順の指定に使う。
+    #   tag_links は「どう付いたか（手動か自動か）」を読むためのもの。
+    #   書き込みはどちらも通さない（app/crud/tag.py が SQL で card_tags を直接書く）。
+    #
+    # viewonly=True: 読むだけの関係にする。
+    #   付け外しは app/crud/tag.py の SQL が行うので、SQLAlchemy に
+    #   この関係を通して card_tags を書かせる必要がない。
+    #   （passive_deletes は viewonly と併用できない。削除は DB の
+    #    ON DELETE CASCADE に任せるので、こちらでは何もしない）
+    tag_links: Mapped[list["CardTag"]] = relationship(viewonly=True)
 
     def __repr__(self) -> str:
         """デバッグ時に中身が分かるようにする（print やログで使う）。"""

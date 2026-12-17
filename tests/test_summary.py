@@ -27,17 +27,20 @@ from sqlalchemy.orm import Session
 
 from app.core import summarize as summarize_core
 from app.core.config import Settings
+from app.core.ollama import OllamaError
 from app.core.summarize import (
     ELLIPSIS,
     MAX_BULLETS,
-    SummarizationError,
     extract_bullets,
     split_into_chunks,
     summarize_transcript,
     trim_transcript,
 )
 from app.models.conversation import Conversation
+from app.workers.queue import get_queue
+from app.workers.tasks import classify as classify_task
 from app.workers.tasks import summarize as summarize_task
+from tests.auth_helpers import LoggedInUser
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 TRANSCRIPT = "在庫管理のやり方を見直したいとのことでした。来週、見積もりをお送りします。"
@@ -272,7 +275,7 @@ def test_summarize_transcript_summarizes_each_chunk_then_combines(
         prompts.append(prompt)
         return "- 要点\n- もう 1 つの要点"
 
-    monkeypatch.setattr(summarize_core, "_chat", fake_chat)
+    monkeypatch.setattr(summarize_core, "chat", fake_chat)
     # 1 かたまり 2500 文字なので、7500 文字なら 3 つに分かれる
     transcript = "".join(f"これは{i}番目の文です。" for i in range(700))
     settings = Settings(summary_max_input_chars=20000, storage_secret_key="x" * 32)
@@ -301,7 +304,7 @@ def test_summarize_transcript_uses_a_single_call_for_short_text(
         prompts.append(prompt)
         return "- 要点"
 
-    monkeypatch.setattr(summarize_core, "_chat", fake_chat)
+    monkeypatch.setattr(summarize_core, "chat", fake_chat)
     settings = Settings(storage_secret_key="x" * 32)
 
     summarize_core.summarize_transcript(TRANSCRIPT, settings=settings)
@@ -318,11 +321,12 @@ def test_job_saves_summary(
     db_session: Session,
     worker_session: None,
     fake_summarizer: list[str],
+    logged_in_user: LoggedInUser,
 ) -> None:
     """ジョブが文字起こしを読み、要約を summary に保存すること（SUM-02、T-01）。"""
     conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
 
-    result = summarize_task.summarize_conversation(conversation_id)
+    result = summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     assert "文字" in result
     assert fake_summarizer == [TRANSCRIPT], "DB から読んだ文字起こしが渡されていない"
@@ -334,7 +338,10 @@ def test_job_saves_summary(
 
 
 def test_job_result_does_not_contain_the_summary(
-    auth_client: TestClient, worker_session: None, fake_summarizer: list[str]
+    auth_client: TestClient,
+    worker_session: None,
+    fake_summarizer: list[str],
+    logged_in_user: LoggedInUser,
 ) -> None:
     """ジョブの戻り値に要約の本文を含めないこと（SUM-14、T-02）。
 
@@ -342,7 +349,7 @@ def test_job_result_does_not_contain_the_summary(
     """
     conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
 
-    result = summarize_task.summarize_conversation(conversation_id)
+    result = summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     assert FAKE_SUMMARY not in result
 
@@ -351,19 +358,22 @@ def test_job_does_nothing_for_missing_conversation(
     worker_session: None, fake_summarizer: list[str]
 ) -> None:
     """会話記録が無い場合は、何もせずに終わること（SUM-17、T-03）。"""
-    result = summarize_task.summarize_conversation(999999)
+    result = summarize_task.summarize_conversation(999999, 1)
 
     assert result == "会話記録が見つかりません"
     assert fake_summarizer == []
 
 
 def test_job_does_nothing_without_transcript(
-    auth_client: TestClient, worker_session: None, fake_summarizer: list[str]
+    auth_client: TestClient,
+    worker_session: None,
+    fake_summarizer: list[str],
+    logged_in_user: LoggedInUser,
 ) -> None:
     """文字起こしが無い場合も、何もせずに終わること（SUM-17、T-03）。"""
     conversation_id = _create_conversation(auth_client)
 
-    result = summarize_task.summarize_conversation(conversation_id)
+    result = summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     assert result == "文字起こしがありません"
     assert fake_summarizer == []
@@ -374,6 +384,7 @@ def test_job_does_not_overwrite_a_written_summary(
     db_session: Session,
     worker_session: None,
     fake_summarizer: list[str],
+    logged_in_user: LoggedInUser,
 ) -> None:
     """生成の最中に手で書かれた summary を上書きしないこと（SUM-15、T-06）。
 
@@ -386,7 +397,7 @@ def test_job_does_not_overwrite_a_written_summary(
     edited = auth_client.patch(f"/conversations/{conversation_id}", json={"summary": written})
     assert edited.status_code == 200, edited.text
 
-    result = summarize_task.summarize_conversation(conversation_id)
+    result = summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     assert "保存しません" in result
     db_session.expire_all()
@@ -396,7 +407,10 @@ def test_job_does_not_overwrite_a_written_summary(
 
 
 def test_job_fails_when_ollama_is_unreachable(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    logged_in_user: LoggedInUser,
 ) -> None:
     """Ollama に接続できないときは、ジョブを失敗させること（SUM-18、T-11）。
 
@@ -410,19 +424,59 @@ def test_job_fails_when_ollama_is_unreachable(
     broken = Settings(ollama_url="http://127.0.0.1:9", storage_secret_key="x" * 32)
     monkeypatch.setattr(summarize_task, "get_settings", lambda: broken)
 
-    with pytest.raises(SummarizationError, match="接続できません"):
-        summarize_task.summarize_conversation(conversation_id)
+    with pytest.raises(OllamaError, match="接続できません"):
+        summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
 
 def test_summarize_transcript_reports_an_unreachable_ollama() -> None:
-    """要約の層が、繋がらないことを SummarizationError に変えること（SUM-18）。
+    """要約の層が、繋がらないことを OllamaError に変えること（SUM-18）。
 
     httpx の例外をそのまま外に出すと、呼ぶ側が httpx を知る必要が出てくる。
     """
     broken = Settings(ollama_url="http://127.0.0.1:9", storage_secret_key="x" * 32)
 
-    with pytest.raises(SummarizationError, match=r"127\.0\.0\.1:9"):
+    with pytest.raises(OllamaError, match=r"127\.0\.0\.1:9"):
         summarize_transcript(TRANSCRIPT, settings=broken)
+
+
+# ================================================================ 推定への連携
+
+
+def test_job_enqueues_the_classify_job(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    worker_session: None,
+    fake_summarizer: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """要約を保存したら、タグと業界の推定のジョブを積むこと。
+
+    docs/specs/auto-tagging.md の ATG-03・T-09。
+
+    なぜ要るか（セルフレビューで気づいた）:
+        仕様（T-09）に書いたのにテストが無かった。
+        文字起こし → 要約の連携は tests/test_transcription.py で確かめているのに、
+        要約 → 推定の連携だけが抜けていた。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+    # ジョブは自分で設定を読む（worker には依存関係が無い）。
+    # テスト用の Redis（DB 15）に積ませるため、ここで差し替える
+    monkeypatch.setattr(summarize_task, "get_settings", lambda: job_settings)
+
+    summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
+
+    jobs = [
+        job
+        for job in get_queue(job_settings).get_jobs()
+        if job.func_name == "app.workers.tasks.classify.classify_conversation"
+    ]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.args == (conversation_id, logged_in_user.id)
+    # 積んだ人を引き継ぐ（JOB-03。これが無いと誰も結果を見られない）
+    assert job.meta["user_id"] == logged_in_user.id
+    assert job.timeout == classify_task.CLASSIFY_TIMEOUT_SECONDS
 
 
 # ================================================================ 録音からの連携

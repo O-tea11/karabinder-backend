@@ -26,6 +26,10 @@ from app.core.summarize import summarize_transcript
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.workers.queue import enqueue
+from app.workers.tasks.classify import (
+    CLASSIFY_TIMEOUT_SECONDS,
+    classify_conversation,
+)
 from app.workers.tasks.pain_points import extract_pain_points
 
 logger = logging.getLogger(__name__)
@@ -45,22 +49,26 @@ logger = logging.getLogger(__name__)
 SUMMARIZE_TIMEOUT_SECONDS = 60 * 60
 
 
-def summarize_conversation(conversation_id: int) -> str:
+def summarize_conversation(conversation_id: int, user_id: int) -> str:
     """会話記録の文字起こしを要約し、summary に保存する。
 
     戻り値:
         保存した文字数だけ（要約の本文は Redis に残さない。JOB-11、SUM-14）。
 
-    引数を conversation_id だけにしている理由:
+    引数を ID だけにしている理由:
         文字起こしのジョブと同じ。RQ はジョブの引数を Redis に保存するので、
         会話の中身を渡さず、必要なものは worker が取りに行く。
+
+    user_id を受け取る理由:
+        要約のあとにタグと業界の推定のジョブを積む（ATG-03）ときに、
+        「誰が積んだか」を引き継ぐため（JOB-03）。
 
     会話記録が無い・文字起こしが無い場合（SUM-17）:
         例外にせず、何もせずに終わる（ジョブは成功扱い）。
         やり直しても結果が変わらないため、失敗として扱う意味がない。
 
     Ollama に繋がらない・モデルが無い場合（SUM-18）:
-        SummarizationError がそのまま外に出て、ジョブは失敗になる。
+        OllamaError がそのまま外に出て、ジョブは失敗になる。
         こちらは直してから積み直せば成功するので、気づけるようにする。
     """
     settings = get_settings()
@@ -94,39 +102,51 @@ def summarize_conversation(conversation_id: int) -> str:
             return "すでに要約があるため保存しませんでした"
         conversation.summary = summary
         db.commit()
-        # 抽出のジョブを積む人（PAIN-13）。
-        #
-        # 名刺の持ち主から読む理由:
-        #   このジョブは引数に user_id を持たない（SUM の仕様で会話記録の ID だけ）。
-        #   会話記録 → 名刺 とたどれば持ち主が決まる（CONV-03）ので、
-        #   引数を増やさずに、積んだ人を引き継げる
-        owner_id = conversation.card.owner_id
 
     logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
 
-    # 課題の抽出のジョブを積む（PAIN-12）。
+    # 要約を材料にするジョブを 2 つ積む（タグと業界の推定 ATG-03、課題の抽出 PAIN-12）。
     #
     # ここで積む理由:
-    #   抽出の材料は要約なので、保存できたときにだけ積む
-    #   （文字起こし → 要約 のつなぎと同じ考え方）。
-    #   時間の上限は既定のまま（PAIN-14）。
+    #   どちらも材料は要約なので、保存できたときにだけ積む。
+    #   保存しなかったとき（手で書かれていた・削除された）は積まない。
     #
-    # settings を渡す理由は文字起こしのジョブと同じ
-    # （テストがこのモジュールの get_settings を差し替えるだけで、テスト用の Redis に積ませられる）
+    # 積めなかったときに失敗にしない理由:
+    #   要約の保存は終わっているので、ジョブ全体は成功として扱う。
+    #   それぞれ `uv run python -m app.workers.tasks.classify <ID> <ユーザーID>`、
+    #   `uv run python -m app.workers.tasks.pain_points <ID> <ユーザーID>` で積み直せる
+    #   （文字起こしのジョブが要約のジョブを積むときと同じ扱い。TRN-19）
+    #
+    # 1 つずつ try にする理由:
+    #   片方を積めなかったからといって、もう片方まで積まないと、直す手間が増えるだけになる
+    not_enqueued: list[str] = []
     try:
-        enqueue(extract_pain_points, conversation_id, user_id=owner_id, settings=settings)
+        enqueue(
+            classify_conversation,
+            conversation_id,
+            user_id,
+            user_id=user_id,
+            timeout=CLASSIFY_TIMEOUT_SECONDS,
+            settings=settings,
+        )
     except RedisError:
-        # 要約の保存は終わっているので、ジョブ全体は成功として扱う。
-        # 抽出は `uv run python -m app.workers.tasks.pain_points <ID> <ユーザーID>` で積み直せる
+        logger.exception("推定のジョブを積めませんでした: id=%s", conversation_id)
+        not_enqueued.append("推定")
+    try:
+        # 時間の上限は既定のまま（PAIN-14）
+        enqueue(extract_pain_points, conversation_id, user_id=user_id, settings=settings)
+    except RedisError:
         logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
-        return f"{len(summary)} 文字（課題の抽出のジョブは積めませんでした）"
+        not_enqueued.append("課題の抽出")
+    if not_enqueued:
+        return f"{len(summary)} 文字（{'・'.join(not_enqueued)}のジョブは積めませんでした）"
 
     return f"{len(summary)} 文字"
 
 
 if __name__ == "__main__":
     # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    # （enqueue は、課題の抽出のジョブを積むためにモジュールの先頭で import 済み）
+    # （enqueue は、要約のあとのジョブを積むためにモジュールの先頭で import 済み）
     from app.workers.tasks.summarize import (
         summarize_conversation as importable_summarize,
     )
@@ -138,6 +158,7 @@ if __name__ == "__main__":
     job = enqueue(
         importable_summarize,
         target_id,
+        owner_id,
         user_id=owner_id,
         timeout=SUMMARIZE_TIMEOUT_SECONDS,
     )

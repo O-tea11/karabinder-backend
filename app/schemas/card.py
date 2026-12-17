@@ -24,7 +24,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from app.schemas.conversation import ConversationSummaryRead
 from app.schemas.note import NoteRead
-from app.schemas.tag import TagRead
+from app.schemas.tag import CardTagRead
 
 
 class CardBase(BaseModel):
@@ -153,7 +153,26 @@ class CardRead(CardBase):
     #   タグは短い文字列で、名刺 1 枚に数個しか付かない。一覧の画面で
     #   タグを見せたいので、応答が大きくなる心配より使い勝手を取る。
     # 既定値を付けない理由は last_met_at・conversations と同じ（required のままにする）
-    tags: list[TagRead] = Field(description="この名刺に付いたタグ（名前の順）。無ければ空の配列")
+    # 読み取り元を tag_links にしている理由（ATG-21）:
+    #   source（手動か自動か）は card_tags の行が持っている。
+    #   Card.tags は中間テーブルを飛ばして Tag を読むので source が付いてこない。
+    #   validation_alias で読み取り元だけを変える（出力の項目名は tags のまま）。
+    tags: list[CardTagRead] = Field(
+        validation_alias="tag_links",
+        description="この名刺に付いたタグ（名前の順）。無ければ空の配列",
+    )
+
+    @field_validator("tags")
+    @classmethod
+    def _sort_tags_by_name(cls, value: list[CardTagRead]) -> list[CardTagRead]:
+        """タグを名前の順に並べる（TAG-10）。
+
+        ここで並べ替える理由:
+            Card.tags は relationship の order_by で並ぶが、tag_links は
+            card_tags の行の並び（付けた順）で返る。
+            どの環境でも同じ順にするため、文字コード順に揃える。
+        """
+        return sorted(value, key=lambda tag: tag.name)
 
     # DB の image_key（ストレージ上のキー）を読み込むためだけの項目。
     # exclude=True にすると、レスポンスにも OpenAPI にも出ない。

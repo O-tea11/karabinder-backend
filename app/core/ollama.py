@@ -1,29 +1,43 @@
-"""Ollama（自分たちの機械で動かす LLM）に 1 回問い合わせる。
+"""自分たちの機械で動かす LLM（Ollama）を HTTP で呼ぶ（docs/specs/summary.md §3）。
 
-要約（app/core/summarize.py）と課題の抽出（app/core/pain_points.py）の両方が使う。
+要約（app/core/summarize.py）と、タグ・業界の推定（app/core/classification.py）の
+両方から使う。HTTP の組み立てとエラーの扱いを 1 か所にまとめるためのモジュール。
 
-切り出している理由:
-    どちらも「指示を渡して、返ってきた文章を受け取る」だけで、
-    違うのは指示の文言と生成の設定だけ。接続できないときや
-    モデルが無いときの扱い（ジョブを失敗させる。SUM-18・PAIN-18）も同じなので、
-    1 か所にまとめておけば、扱いが機能ごとにずれない。
+分けている理由:
+    #26 の時点では要約だけだったので summarize.py の中に書いていたが、
+    #29 で推定からも同じ呼び出しが要るようになった。
+    2 か所に同じ try/except を書くと、捕まえる例外が増えたときに
+    片方だけ直して食い違う（#25 で名刺画像と録音の route に
+    同じ例外の組が複製されていたのと同じ形）。
 
-テキストを外部の API に送らない（SUM-01・PAIN-01）:
-    接続先は settings.ollama_url だけ。ここに外部の事業者のホストを設定しない（SUM-04）。
+外部の API に送らない:
+    接続先は OLLAMA_URL（既定 http://localhost:11434）で、docker compose で
+    同じ機械に立てたものを指す。会話の中身はサーバーの外に出ない（SUM-01）。
 """
 
 import httpx
 
 from app.core.config import Settings
 
+# 生成の設定（SUM-07）。
+#   temperature を低くする … 同じ入力から毎回だいたい同じ出力が出るようにする。
+#                            要約も分類も創作ではないので、ばらつきは利点にならない
+#   num_predict           … 出力の上限（トークン）。モデルが延々と書き続けるのを防ぐ
+TEMPERATURE = 0.2
+NUM_PREDICT = 400
+
+# 呼び出し側が指定しなかったときの、モデルへの立場の説明。
+# 短くしているのは、小さいモデルほど長い前置きで指示が薄まるため
+DEFAULT_SYSTEM_PROMPT = "あなたは商談の記録を整理するアシスタントです。日本語で簡潔に答えます。"
+
 
 class OllamaError(Exception):
-    """Ollama から答えを受け取れなかったことを表す。
+    """Ollama を呼べなかった・応答が使えなかったことを表す（SUM-18、ATG-20）。
 
-    httpx の例外をそのまま外に出さない理由:
-        呼ぶ側（ジョブ）が httpx を知らなくて済むようにする。
-        「Ollama が起動していない」「モデルが無い」は、直してから積み直せば
-        成功するので、ジョブを失敗（failed）にして気づけるようにする。
+    例外にする理由:
+        Ollama が起動していない・モデルが用意されていないといった状態は、
+        直してから積み直せば成功する。ジョブを失敗（failed）にして
+        気づけるようにするため、黙って空の結果を保存しない。
     """
 
 
@@ -31,10 +45,9 @@ def chat(
     prompt: str,
     settings: Settings,
     *,
-    system: str,
     num_ctx: int,
-    num_predict: int,
-    temperature: float,
+    num_predict: int = NUM_PREDICT,
+    system: str = DEFAULT_SYSTEM_PROMPT,
 ) -> str:
     """Ollama に 1 回問い合わせて、返ってきた文章を返す。
 
@@ -42,10 +55,9 @@ def chat(
         Ollama は既定で生成を少しずつ返す（ストリーミング）。
         ここでは全部できてから使うので、受け取るのを 1 回にする方が簡単。
 
-    生成の設定を引数にしている理由:
-        要約は長い文章を読んで 5 行を書き、課題の抽出は 5 行を読んで数行を書く。
-        読む量（num_ctx）と書く量（num_predict）が機能ごとに違い、
-        CPU ではどちらも広げるほど遅くなるので、呼ぶ側が必要なだけを渡す。
+    num_ctx を呼び出し側から渡す理由:
+        一度に読ませる量は用途で違う（要約は分割した 1 かたまり、
+        推定は要約だけ）。CPU では広いほど遅くなるので、必要なだけにする。
     """
     payload = {
         "model": settings.summary_model,
@@ -55,7 +67,7 @@ def chat(
         ],
         "stream": False,
         "options": {
-            "temperature": temperature,
+            "temperature": TEMPERATURE,
             "num_predict": num_predict,
             "num_ctx": num_ctx,
         },
@@ -77,7 +89,7 @@ def chat(
 
     content = response.json().get("message", {}).get("content", "")
     if not isinstance(content, str) or not content.strip():
-        raise OllamaError("Ollama の応答に本文が含まれていません")
+        raise OllamaError("Ollama の応答が空でした")
     return content
 
 

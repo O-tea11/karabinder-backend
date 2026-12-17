@@ -86,3 +86,22 @@ class TagRead(BaseModel):
 
     id: int = Field(description="タグの ID", examples=[1])
     name: str = Field(description="タグの名前", examples=["展示会A"])
+
+
+class CardTagRead(TagRead):
+    """名刺に付いたタグを返す形。手動か自動かを含む（ATG-21）。
+
+    TagRead と分けている理由（ATG-22）:
+        source は「この名刺へのこの付与」の属性で、タグそのものの属性ではない。
+        GET /tags（タグの一覧）に source を出すと、
+        「このタグ自体が自動で作られた」という別の意味に読めてしまう。
+
+    from_attributes で読む相手:
+        app/models/tag.py の CardTag。id と name は CardTag の property が
+        タグの側から返す（docs/specs/auto-tagging.md §7）。
+    """
+
+    source: str = Field(
+        description="タグの付き方。manual は人が付けたもの、auto は会話の要約から自動で付けたもの",
+        examples=["auto"],
+    )

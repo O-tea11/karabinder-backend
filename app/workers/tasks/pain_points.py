@@ -1,6 +1,6 @@
 """会話の要約から、相手の課題を抜き出すジョブ（Issue #27）。
 
-仕様は docs/specs/pain-points.md §5、理由は docs/19-pain-points.md。
+仕様は docs/specs/pain-points.md §5、理由は docs/20-pain-points.md。
 
 このジョブがやること:
     1. 会話記録の要約を DB から読む

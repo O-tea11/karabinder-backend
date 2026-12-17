@@ -1,7 +1,7 @@
 """create pain_points table
 
 Revision ID: 696b41b19083
-Revises: 17611a87fb44
+Revises: 639ec810adbc
 Create Date: 2026-12-16 09:34:07.412276
 
 upgrade()   : このマイグレーションを適用したときに実行される（alembic upgrade head）
@@ -20,7 +20,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "696b41b19083"
-down_revision: str | Sequence[str] | None = "17611a87fb44"
+down_revision: str | Sequence[str] | None = "639ec810adbc"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

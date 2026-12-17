@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 from sqlalchemy import event, func, insert, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -204,7 +205,7 @@ def test_parse_pain_points_drops_consideration_status() -> None:
     """「〜を検討中」の行を課題として残さないこと（PAIN-08）。
 
     要約には検討の状況も書かれている。プロンプトで書かないよう指示しても、
-    qwen2.5:3b は「管理システムの導入を検討中」を課題として出した（docs/19-pain-points.md §6）。
+    qwen2.5:3b は「管理システムの導入を検討中」を課題として出した（docs/20-pain-points.md §6）。
     """
     text = "- 在庫管理が手作業\n- 管理システムの導入を検討中\n- 外注を検討している"
 
@@ -577,15 +578,15 @@ def test_summary_job_enqueues_the_pain_points_job(
     job_settings: Settings,
     summary_worker: None,
 ) -> None:
-    """要約を保存したら、名刺の持ち主の user_id で抽出のジョブを積むこと（PAIN-12・PAIN-13、T-09）。
+    """要約を積んだ人の user_id で、抽出のジョブを積むこと（PAIN-12・PAIN-13、T-09）。
 
-    持ち主を引き継がないと、GET /jobs/{id} で誰も結果を見られない（JOB-03）。
+    積んだ人を引き継がないと、GET /jobs/{id} で誰も結果を見られない（JOB-03）。
     """
     conversation_id = _create_conversation(
         auth_client, _create_card(auth_client), transcript="在庫管理が手作業だそうです。"
     )
 
-    summarize_task.summarize_conversation(conversation_id)
+    summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     jobs = _pain_point_jobs(job_settings)
     assert len(jobs) == 1
@@ -594,7 +595,10 @@ def test_summary_job_enqueues_the_pain_points_job(
 
 
 def test_summary_job_does_not_enqueue_when_not_saved(
-    auth_client: TestClient, job_settings: Settings, summary_worker: None
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    summary_worker: None,
 ) -> None:
     """要約を保存しなかったときは、抽出のジョブを積まないこと（PAIN-12、T-10）。
 
@@ -608,6 +612,35 @@ def test_summary_job_does_not_enqueue_when_not_saved(
         summary="- 手で書いた要約",
     )
 
-    summarize_task.summarize_conversation(conversation_id)
+    summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
 
     assert _pain_point_jobs(job_settings) == []
+
+
+def test_summary_job_enqueues_the_pain_points_job_when_classify_cannot_be_enqueued(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    summary_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """推定のジョブを積めなくても、抽出のジョブは積むこと（SUM-25）。
+
+    片方の失敗でもう片方まで積まないと、積み直す手間が増えるだけになる。
+    """
+    real_enqueue = summarize_task.enqueue
+
+    def enqueue_failing_for_classify(func: Any, *args: Any, **kwargs: Any) -> Any:
+        if func is summarize_task.classify_conversation:
+            raise RedisError("推定だけ積めない")
+        return real_enqueue(func, *args, **kwargs)
+
+    monkeypatch.setattr(summarize_task, "enqueue", enqueue_failing_for_classify)
+    conversation_id = _create_conversation(
+        auth_client, _create_card(auth_client), transcript="在庫管理が手作業だそうです。"
+    )
+
+    result = summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
+
+    assert len(_pain_point_jobs(job_settings)) == 1
+    assert result.endswith("（推定のジョブは積めませんでした）")

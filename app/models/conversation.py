@@ -93,6 +93,15 @@ class Conversation(Base):
     # 要約。任意。一覧や振り返りで読むのはこちら
     summary: Mapped[str | None] = mapped_column(Text)
 
+    # 要約からタグと業界を推定した日時（#29。ATG-15）。
+    #
+    # 列を持つ理由:
+    #   推定を会話記録ごとに 1 度だけにするため（ATG-16）。
+    #   これが無いと、ジョブが積み直されるたびに、利用者が外した自動タグが復活する。
+    #   「推定したか」を industry やタグの有無から判断できないのは、
+    #   どちらも「推定したが該当なし」という結果がありうるため
+    classified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),

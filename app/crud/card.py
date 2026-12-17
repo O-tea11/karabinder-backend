@@ -213,7 +213,7 @@ def list_cards(
         select(Card)
         # タグは一覧にも含める（TAG-22）。selectinload で、ページに載る名刺のタグを
         # まとめて 1 回で読む（TAG-23）。名刺ごとに card.tags を読むと N+1 になる
-        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
+        .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tag_links))
         .where(Card.owner_id == owner_id)
     )
 
@@ -352,6 +352,8 @@ def list_cards_for_export(
         select(Card, _latest_summary_expression(*conditions))
         # タグの列（docs/specs/tags.md TAG-29）。selectinload なら名刺の枚数によらず
         # タグの SELECT は 1 本増えるだけ（TAG-31）
+        # CSV は card.tags（タグの名前）を読むので、こちらは tags 側をまとめて読む。
+        # API の読み取り（list_cards・get_card_detail）は source も返すため tag_links 側を読む
         .options(with_expression(Card.last_met_at, last_met_at), selectinload(Card.tags))
         .where(Card.owner_id == owner_id)
         .order_by(*_card_list_order(last_met_at))
@@ -423,7 +425,7 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         .options(
             selectinload(Card.conversations),
             selectinload(Card.notes),
-            selectinload(Card.tags),
+            selectinload(Card.tag_links),
             with_expression(Card.last_met_at, _last_met_at_expression()),
         )
         .where(Card.id == card_id, Card.owner_id == owner_id)
@@ -472,6 +474,26 @@ def update_card(db: Session, card: Card, payload: CardUpdate) -> Card:
     db.commit()
     db.refresh(card)
     return card
+
+
+def set_card_industry_if_empty(db: Session, card: Card, industry: str) -> bool:
+    """名刺の業界が空のときだけ、推定した業界を入れる（ATG-07）。入れたら True。
+
+    空のときだけにする理由:
+        industry は PATCH /cards/{card_id} で人が直せる項目。
+        推定が無条件に上書きすると、手で直した値が静かに消える
+        （#26 のセルフレビューで見つけた、要約の上書きと同じ形）。
+
+    専用の関数にしている理由:
+        「推定が industry を書く経路」をここ 1 つに絞り、
+        route からの更新（update_card）と混ざらないようにする。
+    """
+    if card.industry:
+        return False
+    card.industry = industry
+    db.commit()
+    db.refresh(card)
+    return True
 
 
 def delete_card(db: Session, card: Card) -> None:

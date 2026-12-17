@@ -1,6 +1,6 @@
 """会話の要約から、相手が抱えている課題を抜き出す（Ollama で動かすローカル LLM）。
 
-仕様は docs/specs/pain-points.md、理由は docs/19-pain-points.md。
+仕様は docs/specs/pain-points.md、理由は docs/20-pain-points.md。
 
 材料を文字起こしではなく要約にしている理由（PAIN-02）:
     要約はすでに「相手の課題・検討の状況・次にすること」を中心に 5 行ほどに
@@ -34,16 +34,12 @@ MAX_PAIN_POINTS = 5
 # 値をこちらに置くのは、このモジュールを DB に依存させないため（モデルの側から参照する）
 MAX_PAIN_POINT_CHARS = 100
 
-# 生成の設定（PAIN-04）。
-#   temperature を低くする … 同じ要約からは毎回だいたい同じ課題が出るようにする
-#   num_predict           … 出力の上限（トークン）。短い 1 文を 5 行なら十分
-#   num_ctx               … 一度に読める長さ（トークン）。読むのは 5 行ほどの要約と指示だけなので、
-#                            要約（4096）より狭くする。CPU ではここを広げるほど遅くなる
-_TEMPERATURE = 0.2
+# 生成の設定（PAIN-04）。temperature とモデルへの立場の説明は要約と共通（app/core/ollama.py）。
+#   num_predict … 出力の上限（トークン）。短い 1 文を 5 行なら十分
+#   num_ctx     … 一度に読める長さ（トークン）。読むのは 5 行ほどの要約と指示だけなので、
+#                 要約（4096）より狭くする。CPU ではここを広げるほど遅くなる
 _NUM_PREDICT = 200
 _NUM_CTX = 2048
-
-_SYSTEM_PROMPT = "あなたは商談の記録を整理するアシスタントです。日本語で簡潔に答えます。"
 
 # 指示を箇条書きで並べている理由は要約と同じ（小さいモデルは短い指示の列の方が従いやすい）。
 #
@@ -51,7 +47,7 @@ _SYSTEM_PROMPT = "あなたは商談の記録を整理するアシスタント�
 #   要約には「検討の状況」と「次にすること」も入っている。何も言わないと、
 #   「見積もりを送る」のような、こちらの宿題まで課題として出てくる。
 #   検討の状況は実機で混ざった（「管理システムの導入を検討中」が課題として出た。
-#   docs/19-pain-points.md §6）ので、例を添えて名指しする
+#   docs/20-pain-points.md §6）ので、例を添えて名指しする
 #
 # 「なし」とだけ出させる理由（PAIN-10）:
 #   課題の無い会話でも、モデルは何かを書こうとする。
@@ -103,7 +99,7 @@ _RULE_LINE = re.compile(r"^[-*=_\s]+$")
 
 # 検討の状況を表す行の終わり（PAIN-08）。
 # 「管理システムの導入を検討中」は相手の状況であって、困りごとではない。
-# プロンプトで「書かない」と指示しても qwen2.5:3b は出してきた（docs/19-pain-points.md §6）ので、
+# プロンプトで「書かない」と指示しても qwen2.5:3b は出してきた（docs/20-pain-points.md §6）ので、
 # 整える側でも捨てる。言い回しが決まっているので、文末だけで見分けられる
 _CONSIDERING_ENDINGS = ("検討中", "検討している", "検討しています")
 
@@ -180,10 +176,8 @@ def extract_pain_points_from_summary(
     content = ollama.chat(
         _USER_PROMPT_TEMPLATE.format(summary=summary),
         settings,
-        system=_SYSTEM_PROMPT,
         num_ctx=_NUM_CTX,
         num_predict=_NUM_PREDICT,
-        temperature=_TEMPERATURE,
     )
     points = parse_pain_points(content)
     logger.info("課題を抜き出しました: %d 件", len(points))

@@ -184,6 +184,7 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
         enqueue(
             summarize_conversation,
             conversation_id,
+            user_id,
             user_id=user_id,
             timeout=SUMMARIZE_TIMEOUT_SECONDS,
             settings=settings,

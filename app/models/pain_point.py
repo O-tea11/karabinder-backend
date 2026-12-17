@@ -1,6 +1,6 @@
 """会話記録から抜き出した課題（pain_points テーブル）のモデル定義（#27）。
 
-仕様は docs/specs/pain-points.md §3、理由は docs/19-pain-points.md。
+仕様は docs/specs/pain-points.md §3、理由は docs/20-pain-points.md。
 
 このテーブルが表すもの:
     会話の相手が抱えている課題・困りごとを、短い 1 文ずつにしたもの
