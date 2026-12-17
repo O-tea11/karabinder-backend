@@ -122,6 +122,19 @@ def test_parse_classification_drops_an_industry_outside_the_candidates() -> None
     assert parse_classification("業界: 製造\nタグ: なし").industry == "製造"
 
 
+def test_parse_classification_treats_unknown_as_empty() -> None:
+    """「不明」は空にすること。`その他` に寄せないこと（ATG-26、T-14）。
+
+    なぜ要るか（実機で分かった）:
+        候補に「その他」があり、かつ「判断できない場合は 不明」とも
+        指示していたため、逃げ道が 2 つになっていた。
+        曖昧な要約でも具体的な業界（製造 など）が選ばれることがあったので、
+        「読み取れない＝空」「一覧に無い＝その他」と役割を分けた。
+    """
+    assert parse_classification("業界: 不明\nタグ: なし").industry is None
+    assert parse_classification("業界: その他\nタグ: なし").industry == "その他"
+
+
 def test_parse_classification_tolerates_decorated_lines() -> None:
     """前置きや飾りが付いた出力からも拾えること（ATG-06）。
 
