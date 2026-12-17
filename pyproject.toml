@@ -52,7 +52,7 @@ dependencies = [
     "rq>=3.0.1",
     "sqlalchemy>=2.1.9",
     # PostgreSQL の vector 型を SQLAlchemy の列の型として使う（docs/specs/embeddings.md §3）。
-    # 依存の numpy は faster-whisper 経由ですでに入っているので、増えるのはこれだけ
+    # 自身の依存は無い（numpy は、numpy の配列を渡したときにだけ使う）
     "pgvector>=0.5.1",
 ]
 

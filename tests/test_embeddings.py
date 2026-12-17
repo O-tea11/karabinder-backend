@@ -163,7 +163,8 @@ def test_vectors_round_trip(auth_client: TestClient, db_session: Session) -> Non
 
     reloaded = db_session.get(Conversation, conversation_id)
     assert reloaded is not None
-    assert reloaded.summary_embedding is not None
+    # 読み出しも list[float]（numpy の配列ではない）。docs/21-embeddings.md §3 の説明の根拠
+    assert isinstance(reloaded.summary_embedding, list)
     assert len(reloaded.summary_embedding) == EMBEDDING_DIMENSIONS
     assert reloaded.pain_points[0].embedding is not None
     assert float(reloaded.pain_points[0].embedding[0]) == 0.25
@@ -261,7 +262,7 @@ def _reload(db: Session, conversation_id: int) -> Conversation:
 
 
 def _first(vector: Any) -> float:
-    """ベクトルの先頭の成分（numpy の配列でも list でも読めるように float にする）。"""
+    """ベクトルの先頭の成分。"""
     return float(vector[0])
 
 
@@ -290,11 +291,7 @@ def test_job_skips_existing_vectors(
     worker_session: None,
     fake_embedder: FakeEmbedder,
 ) -> None:
-    """作り済みは作り直さず、作るものが無ければ Ollama を呼ばないこと（EMB-05・EMB-14、T-02）。
-
-    pgvector は読み出した値を numpy の配列で返す。`if vector:` と書くと
-    ValueError になるので、作り済みの値を持つ会話でも動くことをここで確かめる。
-    """
+    """作り済みは作り直さず、作るものが無ければ Ollama を呼ばないこと（EMB-05・EMB-14、T-02）。"""
     done_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
     done = db_session.get(Conversation, done_id)
     assert done is not None
@@ -722,10 +719,9 @@ def test_enqueue_missing_targets_only_conversations_without_vectors(
     要約が NULL でも、課題のベクトルが足りなければ対象にする
     （要約を消しても課題は残る。PATCH は課題を変えないため）。
 
-    件数を「ちょうど 3」で確かめない理由:
-        テストは開発用の DB の上で動き、巻き戻すだけなので、
-        開発中に作った会話記録（ベクトルの無いもの）も対象に入る。
-        ここで作った会話記録のどれが対象になるかだけを確かめる。
+    件数を「ちょうど 3」で確かめられる理由:
+        db_session がテストの最初に全テーブルの行を消す（最後の rollback で元に戻る）ので、
+        開発中に作った会話記録は対象に入らない（tests/conftest.py）。
     """
     card_id = _create_card(auth_client)
     missing_summary = _create_conversation(auth_client, card_id, summary=SUMMARY)
@@ -748,7 +744,7 @@ def test_enqueue_missing_targets_only_conversations_without_vectors(
     count = embeddings_task.enqueue_missing(db_session, settings=job_settings)
 
     jobs = _embedding_jobs(job_settings)
-    assert count == len(jobs)
+    assert count == len(jobs) == 3
     owners = {job.args[0]: job.meta["user_id"] for job in jobs}
     assert owners[missing_summary] == logged_in_user.id
     assert owners[only_pain_points] == logged_in_user.id

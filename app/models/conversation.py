@@ -103,9 +103,9 @@ class Conversation(Base):
     #   使うとき（ベクトルのジョブ、#31 の検索）だけ読む。
     #
     # 型の注釈を list[float] にしている理由:
-    #   書き込みは list[float] で行う。読み出すと pgvector が numpy の配列で返すが、
-    #   長さと添字での読み出しはどちらでも同じに使える。
-    #   numpy の配列は `if vector:` で ValueError になるので、空かどうかは必ず `is None` で見る
+    #   書き込みも読み出しも list[float]（pgvector の Python パッケージが DB の値を list に直す）。
+    #   「まだ作っていない」かどうかは `is None` で見る。`if vector:` だと、
+    #   NULL と空のリストの区別がつかない書き方になる
     summary_embedding: Mapped[list[float] | None] = mapped_column(
         Vector(EMBEDDING_DIMENSIONS), deferred=True
     )

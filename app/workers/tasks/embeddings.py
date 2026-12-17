@@ -70,7 +70,7 @@ def embed_conversation(conversation_id: int) -> str:
             return "会話記録が見つかりません"
 
         summary = conversation.summary
-        # 空かどうかは `is None` で見る（読み出した値は numpy の配列で、`if` に使えない）
+        # 「まだ作っていない」は NULL（None）だけ。`is None` で見る（EMB-05）
         needs_summary = conversation.summary_embedding is None and has_summary_text(summary)
         pending = db.execute(
             select(PainPoint.id, PainPoint.text)
