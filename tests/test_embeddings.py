@@ -5,7 +5,7 @@
 「何を変換に回し、何を保存し、いつ消すか」という決まりごとのほう。
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -18,11 +18,12 @@ from sqlalchemy.orm import Session
 
 from app.core import embeddings as embeddings_core
 from app.core import ollama
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.embeddings import EMBEDDING_DIMENSIONS, has_summary_text
 from app.core.ollama import OllamaError
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.tasks import embeddings as embeddings_task
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
@@ -197,3 +198,267 @@ def test_api_does_not_return_vectors(auth_client: TestClient, db_session: Sessio
 
     assert response.status_code == 200, response.text
     assert "embedding" not in response.text
+
+
+# ======================================================== ジョブ（EMB-14〜EMB-18）
+
+
+@pytest.fixture
+def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ジョブが開く DB セッションを、テストのセッションに差し替える。
+
+    理由は tests/test_pain_points.py の同名のフィクスチャと同じ
+    （worker は SessionLocal で自分でセッションを開くので、
+    コミットしていないテストのデータが見えない）。
+    """
+
+    @contextmanager
+    def session_factory() -> Iterator[Session]:
+        yield db_session
+
+    monkeypatch.setattr(embeddings_task, "SessionLocal", session_factory)
+
+
+class FakeEmbedder:
+    """ベクトルへの変換を、決まった値を返すものに差し替える（SUM-21 と同じ考え方）。
+
+    calls には渡された文章の列を呼ばれた順に記録する。
+    i 番目の文章には、すべての成分が (i + 1) / 10 のベクトルを返す
+    （どの文章のベクトルがどこに保存されたかを、値で見分けるため）。
+    before_return を渡すと、返す直前に呼ぶ（変換の間に要約・課題が変わる場面を作るため）。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.before_return: Callable[[], None] | None = None
+
+    def __call__(self, texts: list[str], *, settings: Settings | None = None) -> list[list[float]]:
+        self.calls.append(list(texts))
+        if self.before_return is not None:
+            self.before_return()
+        return [_vector((index + 1) / 10) for index in range(len(texts))]
+
+
+@pytest.fixture
+def fake_embedder(monkeypatch: pytest.MonkeyPatch) -> FakeEmbedder:
+    """差し替える先をジョブのモジュールの名前にする理由は tests/test_summary.py と同じ。"""
+    fake = FakeEmbedder()
+    monkeypatch.setattr(embeddings_task, "embed_texts", fake)
+    return fake
+
+
+def _reload(db: Session, conversation_id: int) -> Conversation:
+    """DB から読み直した会話記録（ジョブが書いた値を確かめるため）。"""
+    db.expire_all()
+    conversation = db.get(Conversation, conversation_id)
+    assert conversation is not None
+    return conversation
+
+
+def _first(vector: Any) -> float:
+    """ベクトルの先頭の成分（numpy の配列でも list でも読めるように float にする）。"""
+    return float(vector[0])
+
+
+def test_job_saves_summary_and_pain_point_vectors(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """要約と課題をまとめて 1 回で変換し、それぞれに保存すること（EMB-14、T-01）。"""
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業", "採用が進まない"])
+
+    result = embeddings_task.embed_conversation(conversation_id)
+
+    assert fake_embedder.calls == [[SUMMARY, "在庫管理が手作業", "採用が進まない"]]
+    conversation = _reload(db_session, conversation_id)
+    assert _first(conversation.summary_embedding) == pytest.approx(0.1)
+    assert [_first(p.embedding) for p in conversation.pain_points] == pytest.approx([0.2, 0.3])
+    assert result == "要約 1 件・課題 2 件"
+
+
+def test_job_skips_existing_vectors(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """作り済みは作り直さず、作るものが無ければ Ollama を呼ばないこと（EMB-05・EMB-14、T-02）。
+
+    pgvector は読み出した値を numpy の配列で返す。`if vector:` と書くと
+    ValueError になるので、作り済みの値を持つ会話でも動くことをここで確かめる。
+    """
+    done_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    done = db_session.get(Conversation, done_id)
+    assert done is not None
+    done.summary_embedding = _vector(0.9)
+    db_session.commit()
+    _add_pain_points(db_session, done_id, ["在庫管理が手作業"], embedding=_vector(0.9))
+    db_session.expire_all()
+
+    assert embeddings_task.embed_conversation(done_id) == "要約 0 件・課題 0 件"
+    assert fake_embedder.calls == []
+
+    # 要約だけ作り済み → 課題だけを変換に回す
+    _add_pain_points_after(db_session, done_id, ["採用が進まない"])
+    db_session.expire_all()
+
+    assert embeddings_task.embed_conversation(done_id) == "要約 0 件・課題 1 件"
+    assert fake_embedder.calls == [["採用が進まない"]]
+    conversation = _reload(db_session, done_id)
+    assert _first(conversation.summary_embedding) == pytest.approx(0.9)
+
+
+def _add_pain_points_after(db: Session, conversation_id: int, texts: list[str]) -> None:
+    """すでにある課題の後ろに、ベクトルの無い課題を足す（position が重ならないように）。"""
+    start = len(db.query(PainPoint).filter_by(conversation_id=conversation_id).all())
+    db.add_all(
+        PainPoint(conversation_id=conversation_id, position=start + offset, text=text)
+        for offset, text in enumerate(texts)
+    )
+    db.commit()
+
+
+def test_job_skips_blank_summary(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """要約が空白だけなら要約のベクトルは作らず、課題のベクトルは作ること（EMB-06、T-03）。"""
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary="  \n")
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業"])
+
+    result = embeddings_task.embed_conversation(conversation_id)
+
+    assert fake_embedder.calls == [["在庫管理が手作業"]]
+    conversation = _reload(db_session, conversation_id)
+    assert conversation.summary_embedding is None
+    assert conversation.pain_points[0].embedding is not None
+    assert result == "要約 0 件・課題 1 件"
+
+
+def test_job_does_not_save_summary_vector_when_summary_changed(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """変換の間に要約が変わったら、要約のベクトルを保存しないこと（EMB-15、T-04）。
+
+    古い要約のベクトルを新しい要約の横に置くと、検索で書き換える前の内容に当たる。
+    課題は要約の書き換えでは変わらない（PAIN）ので、課題のベクトルは保存する。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業"])
+
+    def rewrite_summary() -> None:
+        conversation = db_session.get(Conversation, conversation_id)
+        assert conversation is not None
+        conversation.summary = "- 手で書き直した要約"
+        db_session.commit()
+
+    fake_embedder.before_return = rewrite_summary
+
+    result = embeddings_task.embed_conversation(conversation_id)
+
+    conversation = _reload(db_session, conversation_id)
+    assert conversation.summary_embedding is None
+    assert conversation.pain_points[0].embedding is not None
+    assert result == "要約 0 件・課題 1 件"
+
+
+def test_job_skips_replaced_pain_points(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """変換の間に課題が入れ替わったら、消えた課題のベクトルを保存しないこと（EMB-15、T-05）。
+
+    新しい課題の行は、その課題の文章から作ったベクトルを持つべきなので、
+    古い課題のベクトルを入れずに NULL のまま残す（次のジョブが作る）。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業"])
+
+    def replace_pain_points() -> None:
+        db_session.query(PainPoint).filter_by(conversation_id=conversation_id).delete()
+        db_session.add(
+            PainPoint(conversation_id=conversation_id, position=0, text="採用が進まない")
+        )
+        db_session.commit()
+
+    fake_embedder.before_return = replace_pain_points
+
+    result = embeddings_task.embed_conversation(conversation_id)
+
+    conversation = _reload(db_session, conversation_id)
+    assert [p.text for p in conversation.pain_points] == ["採用が進まない"]
+    assert conversation.pain_points[0].embedding is None
+    assert conversation.summary_embedding is not None
+    assert result == "要約 1 件・課題 0 件"
+
+
+def test_job_locks_the_conversation(
+    auth_client: TestClient, worker_session: None, fake_embedder: FakeEmbedder
+) -> None:
+    """保存の前に会話記録の行をロックすること（EMB-15、T-06）。
+
+    理由は課題の抽出のジョブと同じ（PAIN-16。tests/test_pain_points.py の同名のテスト）。
+    確かめてから書き込むまでの間に、要約の書き換えや録音の送り直しが割り込まないようにする。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    with collect_sql() as statements:
+        embeddings_task.embed_conversation(conversation_id)
+
+    assert any("FROM conversations" in s and "FOR UPDATE" in s for s in statements), statements
+
+
+def test_job_does_nothing_for_missing_conversation(
+    worker_session: None, fake_embedder: FakeEmbedder
+) -> None:
+    """会話記録が無い場合は、何もせずに成功として終わること（EMB-16、T-07）。"""
+    assert embeddings_task.embed_conversation(999_999) == "会話記録が見つかりません"
+    assert fake_embedder.calls == []
+
+
+def test_job_fails_when_ollama_is_unreachable(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ollama に接続できないとき、ジョブが失敗し、何も保存しないこと（EMB-17、T-08）。
+
+    例外が外に出れば、RQ がジョブを failed にする。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    broken = get_settings().model_copy(update={"ollama_url": "http://127.0.0.1:9"})
+    monkeypatch.setattr(embeddings_task, "get_settings", lambda: broken)
+
+    with pytest.raises(OllamaError):
+        embeddings_task.embed_conversation(conversation_id)
+    assert _reload(db_session, conversation_id).summary_embedding is None
+
+
+def test_job_result_contains_no_text(
+    auth_client: TestClient,
+    db_session: Session,
+    worker_session: None,
+    fake_embedder: FakeEmbedder,
+) -> None:
+    """ジョブの戻り値に、要約・課題の本文もベクトルの値も含まれないこと（EMB-18、T-09）。
+
+    戻り値は Redis に残り、GET /jobs/{id} で返る（JOB-11）。
+    """
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+    _add_pain_points(db_session, conversation_id, ["在庫管理が手作業"])
+
+    result = embeddings_task.embed_conversation(conversation_id)
+
+    assert "在庫" not in result
+    assert "0.1" not in result
