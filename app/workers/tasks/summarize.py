@@ -19,10 +19,17 @@
 import logging
 import sys
 
+from redis.exceptions import RedisError
+
 from app.core.config import get_settings
 from app.core.summarize import summarize_transcript
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.workers.queue import enqueue
+from app.workers.tasks.classify import (
+    CLASSIFY_TIMEOUT_SECONDS,
+    classify_conversation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,22 +48,26 @@ logger = logging.getLogger(__name__)
 SUMMARIZE_TIMEOUT_SECONDS = 60 * 60
 
 
-def summarize_conversation(conversation_id: int) -> str:
+def summarize_conversation(conversation_id: int, user_id: int) -> str:
     """会話記録の文字起こしを要約し、summary に保存する。
 
     戻り値:
         保存した文字数だけ（要約の本文は Redis に残さない。JOB-11、SUM-14）。
 
-    引数を conversation_id だけにしている理由:
+    引数を ID だけにしている理由:
         文字起こしのジョブと同じ。RQ はジョブの引数を Redis に保存するので、
         会話の中身を渡さず、必要なものは worker が取りに行く。
+
+    user_id を受け取る理由:
+        要約のあとにタグと業界の推定のジョブを積む（ATG-03）ときに、
+        「誰が積んだか」を引き継ぐため（JOB-03）。
 
     会話記録が無い・文字起こしが無い場合（SUM-17）:
         例外にせず、何もせずに終わる（ジョブは成功扱い）。
         やり直しても結果が変わらないため、失敗として扱う意味がない。
 
     Ollama に繋がらない・モデルが無い場合（SUM-18）:
-        SummarizationError がそのまま外に出て、ジョブは失敗になる。
+        OllamaError がそのまま外に出て、ジョブは失敗になる。
         こちらは直してから積み直せば成功するので、気づけるようにする。
     """
     settings = get_settings()
@@ -92,6 +103,30 @@ def summarize_conversation(conversation_id: int) -> str:
         db.commit()
 
     logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
+
+    # タグと業界の推定のジョブを積む（ATG-03）。
+    #
+    # ここで積む理由:
+    #   推定の材料は要約なので、保存できたときにだけ積む。
+    #   保存しなかったとき（手で書かれていた・削除された）は積まない。
+    #
+    # 積めなかったときに失敗にしない理由:
+    #   要約の保存は終わっているので、ジョブ全体は成功として扱う。
+    #   推定は `uv run python -m app.workers.tasks.classify <ID> <ユーザーID>` で積み直せる
+    #   （文字起こしのジョブが要約のジョブを積むときと同じ扱い。TRN-19）
+    try:
+        enqueue(
+            classify_conversation,
+            conversation_id,
+            user_id,
+            user_id=user_id,
+            timeout=CLASSIFY_TIMEOUT_SECONDS,
+            settings=settings,
+        )
+    except RedisError:
+        logger.exception("推定のジョブを積めませんでした: id=%s", conversation_id)
+        return f"{len(summary)} 文字（推定のジョブは積めませんでした）"
+
     return f"{len(summary)} 文字"
 
 
@@ -109,6 +144,7 @@ if __name__ == "__main__":
     job = enqueue(
         importable_summarize,
         target_id,
+        owner_id,
         user_id=owner_id,
         timeout=SUMMARIZE_TIMEOUT_SECONDS,
     )

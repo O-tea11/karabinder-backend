@@ -55,6 +55,7 @@
 | `card_id` | integer | 不可 | `cards.id` への外部キー。`ON DELETE CASCADE` |
 | `tag_id` | integer | 不可 | `tags.id` への外部キー。`ON DELETE CASCADE`。インデックスあり |
 | `created_at` | timestamptz | 不可 | タグを付けた日時。DB が入れる |
+| `source` | varchar(10) | 不可 | `manual` か `auto`（#29。[auto-tagging.md](./auto-tagging.md) `ATG-10`）。既定は `manual` |
 
 - **TAG-04** 主キーは `card_id` と `tag_id` の組とする。同じ名刺に同じタグは 2 回付かない。
 - **TAG-05** 名刺を削除すると、その名刺へのタグの付与も削除される。タグそのものは残る。
@@ -226,3 +227,4 @@
 |---|---|
 | 2026-12-15 | 初版（#28） |
 | 2026-12-15 | タグの名前の変更（§3.6、TAG-32〜TAG-38）と削除（§3.7、TAG-39〜TAG-41）を追加。§1.2 と TAG-21 を書き換え。テスト T-23〜T-30 を追加 |
+| 2026-12-17 | `card_tags` に `source` を追加（#29、`ATG-10`）。自動で付けた付与を手動と区別するため |

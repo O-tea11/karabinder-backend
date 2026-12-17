@@ -433,7 +433,7 @@ def test_job_enqueues_the_summary_job(
     jobs = _summary_jobs(get_queue(job_settings))
     assert len(jobs) == 1
     job = jobs[0]
-    assert job.args == (conversation_id,)
+    assert job.args == (conversation_id, logged_in_user.id)
     # 文字起こしのジョブを積んだ人を引き継ぐ（JOB-03。これが無いと誰も結果を見られない）
     assert job.meta["user_id"] == logged_in_user.id
     assert job.timeout == summarize_task.SUMMARIZE_TIMEOUT_SECONDS

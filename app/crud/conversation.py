@@ -15,7 +15,7 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
@@ -142,6 +142,24 @@ def set_conversation_audio_key(
     conversation.audio_key = audio_key
     conversation.transcript = None
     conversation.summary = None
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
+def mark_conversation_classified(db: Session, conversation: Conversation) -> Conversation:
+    """タグと業界の推定を行ったことを記録する（ATG-15）。
+
+    記録する理由:
+        推定を会話記録ごとに 1 度だけにする（ATG-16）。
+        これが無いと、ジョブが積み直されるたびに推定がやり直され、
+        利用者が外した自動タグが復活する。
+
+    日時を DB の時計で入れる理由:
+        created_at などと同じ。アプリの時計がずれていても、
+        DB の中では時刻の前後が揃う。
+    """
+    conversation.classified_at = func.now()
     db.commit()
     db.refresh(conversation)
     return conversation
