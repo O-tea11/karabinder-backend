@@ -7,21 +7,31 @@
       → このジョブが積まれる
       → 要約と課題のうち、ベクトルが NULL のものだけを Ollama で変換して保存する
 
+手で試す・既にある会話記録に作る:
+    uv run python -m app.workers.tasks.embeddings <会話記録ID> <ユーザーID>
+        → 1 件だけ積む（EMB-21）
+    uv run python -m app.workers.tasks.embeddings --missing
+        → ベクトルの足りない会話記録を全部探して積む（EMB-20）
+    （worker が動いていること: uv run python -m app.workers）
+
 「NULL のものだけ」にしている理由（EMB-05・EMB-14）:
     どこから積まれても（抽出のあと・要約の書き換え・既存分のコマンド）同じ動きにするため。
     作り済みのものは作り直さないので、同じ会話記録に何度積まれても結果は変わらない。
 """
 
 import logging
+import sys
 
 from sqlalchemy import select
-from sqlalchemy.orm import undefer
+from sqlalchemy.orm import Session, undefer
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.embeddings import embed_texts, has_summary_text
+from app.crud.conversation import list_conversations_missing_embeddings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.queue import enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -134,3 +144,49 @@ def embed_conversation(conversation_id: int) -> str:
         len(rows),
     )
     return f"要約 {saved_summary} 件・課題 {len(rows)} 件"
+
+
+def enqueue_missing(db: Session, *, settings: Settings | None = None) -> int:
+    """ベクトルの足りない会話記録に、1 件ずつジョブを積む（EMB-20）。積んだ件数を返す。
+
+    1 件ずつのジョブにする理由:
+        1 つのジョブで全件を変換すると、途中で Ollama が止まったときに
+        どこまで済んだか分からず、ジョブの時間の上限（10 分）にも当たりうる。
+        会話記録ごとなら、失敗したものだけが failed に残り、積み直せば続きから作られる
+        （作り済みは作り直さない。EMB-05）。
+
+    user_id を名刺の持ち主にする理由:
+        GET /jobs/{id} は積んだ本人にだけ見せる（JOB-03）。運用者がコマンドで積んでも、
+        結果を見られるのは会話記録の持ち主にしておく。
+    """
+    targets = list_conversations_missing_embeddings(db)
+    for conversation_id, owner_id in targets:
+        enqueue(embed_conversation, conversation_id, user_id=owner_id, settings=settings)
+    return len(targets)
+
+
+if __name__ == "__main__":
+    # import をここに書く理由は app/workers/tasks/ping.py と同じ
+    from app.workers.tasks.embeddings import (
+        embed_conversation as importable_embed,
+    )
+    from app.workers.tasks.embeddings import (
+        enqueue_missing as importable_enqueue_missing,
+    )
+
+    usage = (
+        "使い方:\n"
+        "  uv run python -m app.workers.tasks.embeddings <会話記録ID> <ユーザーID>\n"
+        "  uv run python -m app.workers.tasks.embeddings --missing"
+    )
+    if sys.argv[1:] == ["--missing"]:
+        with SessionLocal() as session:
+            count = importable_enqueue_missing(session)
+        print(f"{count} 件のジョブを積みました")
+    elif len(sys.argv) == 3:
+        target_id = int(sys.argv[1])
+        owner_id = int(sys.argv[2])
+        job = enqueue(importable_embed, target_id, user_id=owner_id)
+        print(f"ジョブを積みました: {job.id}（会話記録 {target_id}）")
+    else:
+        sys.exit(usage)

@@ -203,3 +203,35 @@ def delete_conversation(db: Session, conversation: Conversation) -> None:
     """
     db.delete(conversation)
     db.commit()
+
+
+def list_conversations_missing_embeddings(db: Session) -> list[tuple[int, int]]:
+    """ベクトルを作る必要がある会話記録を、全ユーザーぶん返す（EMB-20）。
+
+    戻り値:
+        (会話記録の ID, 名刺の持ち主の ID) の一覧。ID の順。
+        持ち主はジョブを積むときの user_id にする（GET /jobs/{id} で本人が見られるように）。
+
+    対象（どちらかに当てはまるもの）:
+        - 要約が空白だけでなく、要約のベクトルが NULL（EMB-06 と同じ判定を SQL で行う）
+        - ベクトルが NULL の課題がある
+
+    全ユーザーを対象にする理由:
+        既にある会話記録のためのコマンド（運用者が流す）から呼ぶもので、
+        利用者のリクエストからは呼ばない。持ち主ごとの確認は要らない。
+    """
+    missing_pain_point = (
+        select(PainPoint.id)
+        .where(PainPoint.conversation_id == Conversation.id, PainPoint.embedding.is_(None))
+        .exists()
+    )
+    missing_summary = (func.trim(Conversation.summary) != "") & Conversation.summary_embedding.is_(
+        None
+    )
+    rows = db.execute(
+        select(Conversation.id, Card.owner_id)
+        .join(Card, Conversation.card_id == Card.id)
+        .where(missing_summary | missing_pain_point)
+        .order_by(Conversation.id)
+    ).all()
+    return [(conversation_id, owner_id) for conversation_id, owner_id in rows]

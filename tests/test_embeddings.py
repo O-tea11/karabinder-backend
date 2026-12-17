@@ -28,7 +28,7 @@ from app.models.pain_point import PainPoint
 from app.workers.queue import get_queue
 from app.workers.tasks import embeddings as embeddings_task
 from app.workers.tasks import pain_points as pain_points_task
-from tests.auth_helpers import LoggedInUser
+from tests.auth_helpers import LoggedInUser, log_in_new_user
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
@@ -705,3 +705,53 @@ def test_patch_survives_redis_failure(auth_client: TestClient, db_session: Sessi
     assert response.status_code == 200, response.text
     assert response.json()["summary"] == "- 新しい要約"
     assert _reload(db_session, conversation_id).summary_embedding is None
+
+
+# ================================================ 既にある会話記録のためのコマンド（EMB-20）
+
+
+def test_enqueue_missing_targets_only_conversations_without_vectors(
+    client: TestClient,
+    auth_client: TestClient,
+    db_session: Session,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+) -> None:
+    """ベクトルの足りない会話記録だけに、名刺の持ち主の user_id で積むこと（EMB-20、T-17）。
+
+    要約が NULL でも、課題のベクトルが足りなければ対象にする
+    （要約を消しても課題は残る。PATCH は課題を変えないため）。
+
+    件数を「ちょうど 3」で確かめない理由:
+        テストは開発用の DB の上で動き、巻き戻すだけなので、
+        開発中に作った会話記録（ベクトルの無いもの）も対象に入る。
+        ここで作った会話記録のどれが対象になるかだけを確かめる。
+    """
+    card_id = _create_card(auth_client)
+    missing_summary = _create_conversation(auth_client, card_id, summary=SUMMARY)
+    done = _conversation_with_vectors(auth_client, db_session)
+    only_pain_points = _create_conversation(auth_client, card_id)
+    _add_pain_points(db_session, only_pain_points, ["在庫管理が手作業"])
+    blank = _create_conversation(auth_client, card_id, summary="  ")
+
+    other = log_in_new_user(client, "other@example.com")
+    other_card = client.post("/cards", json={"name": "佐藤花子"}, headers=other.headers)
+    assert other_card.status_code == 201, other_card.text
+    other_conversation = client.post(
+        f"/cards/{other_card.json()['id']}/conversations",
+        json={"met_at": MET_AT, "summary": SUMMARY},
+        headers=other.headers,
+    )
+    assert other_conversation.status_code == 201, other_conversation.text
+    others = other_conversation.json()["id"]
+
+    count = embeddings_task.enqueue_missing(db_session, settings=job_settings)
+
+    jobs = _embedding_jobs(job_settings)
+    assert count == len(jobs)
+    owners = {job.args[0]: job.meta["user_id"] for job in jobs}
+    assert owners[missing_summary] == logged_in_user.id
+    assert owners[only_pain_points] == logged_in_user.id
+    assert owners[others] == other.id
+    assert done not in owners
+    assert blank not in owners
