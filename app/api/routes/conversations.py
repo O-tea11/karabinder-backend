@@ -43,6 +43,7 @@ from app.core.conversation_audio import (
     conversation_audio_key,
     detect_audio_type,
 )
+from app.core.embeddings import has_summary_text
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
 from app.schemas.conversation import (
@@ -52,6 +53,7 @@ from app.schemas.conversation import (
     ConversationUpdate,
 )
 from app.workers.queue import enqueue
+from app.workers.tasks.embeddings import embed_conversation
 from app.workers.tasks.transcribe import (
     TRANSCRIBE_TIMEOUT_SECONDS,
     transcribe_conversation,
@@ -156,7 +158,9 @@ def get_conversation(conversation: OwnedConversation) -> ConversationRead:
 def update_conversation(
     conversation: OwnedConversation,
     payload: ConversationUpdate,
+    user: CurrentUser,
     db: DbSession,
+    queue: JobQueue,
 ) -> ConversationRead:
     """会話記録の一部を更新する。
 
@@ -171,11 +175,30 @@ def update_conversation(
         「無い記録を編集しようとした」なので 404 が正しい
         （名刺と同じ。docs/05-phase3-cards-crud.md 6.4）。
     """
+    # 書き換える前の要約。ベクトルを作り直すかどうかを決めるのに使う（EMB-10・EMB-11）
+    previous_summary = conversation.summary
     try:
         updated = crud_conversation.update_conversation(db, conversation, payload)
     except StaleDataError:
         db.rollback()
         raise conversation_not_found(conversation.id) from None
+
+    # 要約が変わったら、ベクトルを作り直すジョブを積む（EMB-10）。
+    # 古いベクトルは crud の側で消してある。
+    #
+    # 作り直す理由:
+    #   利用者が要約を直すのは中身を正したいとき。検索がその修正を無視すると、
+    #   「直したのに出てこない」「消した話で出てくる」ことになる（docs/21-embeddings.md §5）。
+    #
+    # 積めなかったときに 503 にしない理由（録音のアップロードと違う）:
+    #   編集そのものは保存できている。503 を返すと「保存されなかった」と誤解させ、
+    #   送り直しを促してしまう。ベクトルは NULL のまま残るので、
+    #   `uv run python -m app.workers.tasks.embeddings --missing` で作り直せる
+    if updated.summary != previous_summary and has_summary_text(updated.summary):
+        try:
+            enqueue(embed_conversation, updated.id, user_id=user.id, queue=queue)
+        except RedisError:
+            logger.exception("ベクトルのジョブを積めませんでした: conversation=%s", updated.id)
 
     return ConversationRead.model_validate(updated)
 

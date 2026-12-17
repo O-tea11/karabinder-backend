@@ -17,6 +17,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_job_queue
 from app.core import embeddings as embeddings_core
 from app.core import ollama
 from app.core.config import Settings, get_settings
@@ -588,3 +589,119 @@ def test_pain_points_job_survives_redis_failure(
     assert result.endswith("（ベクトルのジョブは積めませんでした）")
     saved = _reload(db_session, conversation_id).pain_points
     assert [p.text for p in saved] == ["在庫管理が手作業"]
+
+
+# ======================================================== 古いベクトルを消すとき（EMB-09〜EMB-11）
+
+
+def _conversation_with_vectors(client: TestClient, db: Session) -> int:
+    """要約・課題ともにベクトルが作り済みの会話記録を作る。"""
+    conversation_id = _create_conversation(client, _create_card(client), summary=SUMMARY)
+    conversation = db.get(Conversation, conversation_id)
+    assert conversation is not None
+    conversation.summary_embedding = _vector(0.5)
+    db.commit()
+    _add_pain_points(db, conversation_id, ["在庫管理が手作業"], embedding=_vector(0.5))
+    return conversation_id
+
+
+def test_upload_clears_summary_vector(
+    auth_client: TestClient, db_session: Session, audio_storage: Settings, job_settings: Settings
+) -> None:
+    """録音を送り直すと、要約のベクトルも消えること（EMB-09、T-12）。
+
+    要約が空に戻る（SUM-16）のに、前の要約のベクトルが残ると、
+    検索で前の録音の内容に当たり続ける。
+    """
+    conversation_id = _conversation_with_vectors(auth_client, db_session)
+
+    response = auth_client.post(
+        f"/conversations/{conversation_id}/audio",
+        files={"file": ("recording.bin", b"\x00\x00\x00\x20ftypM4A dummy", "audio/mp4")},
+    )
+
+    assert response.status_code == 200, response.text
+    assert _reload(db_session, conversation_id).summary_embedding is None
+
+
+def test_patch_summary_clears_and_enqueues(
+    auth_client: TestClient,
+    db_session: Session,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+) -> None:
+    """PATCH で要約を変えると、ベクトルを消して作り直しのジョブを積むこと（EMB-10、T-13）。"""
+    conversation_id = _conversation_with_vectors(auth_client, db_session)
+
+    response = auth_client.patch(
+        f"/conversations/{conversation_id}", json={"summary": "- 新しい要約"}
+    )
+
+    assert response.status_code == 200, response.text
+    conversation = _reload(db_session, conversation_id)
+    assert conversation.summary_embedding is None
+    # 課題は PATCH で変わらないので、課題のベクトルは残す
+    assert conversation.pain_points[0].embedding is not None
+    jobs = _embedding_jobs(job_settings)
+    assert len(jobs) == 1
+    assert jobs[0].args == (conversation_id,)
+    assert jobs[0].meta["user_id"] == logged_in_user.id
+
+
+@pytest.mark.parametrize("summary", [None, "", "   "])
+def test_patch_blank_summary_clears_without_enqueue(
+    auth_client: TestClient, db_session: Session, job_settings: Settings, summary: str | None
+) -> None:
+    """PATCH で要約を NULL・空にすると、ベクトルを消し、ジョブは積まないこと（EMB-10、T-14）。
+
+    変換する中身が無い（EMB-06）ので、積んでも何もしないジョブになる。
+    """
+    conversation_id = _conversation_with_vectors(auth_client, db_session)
+
+    response = auth_client.patch(f"/conversations/{conversation_id}", json={"summary": summary})
+
+    assert response.status_code == 200, response.text
+    assert _reload(db_session, conversation_id).summary_embedding is None
+    assert _embedding_jobs(job_settings) == []
+
+
+@pytest.mark.parametrize("payload", [{"event_name": "◯◯展示会"}, {"summary": SUMMARY}])
+def test_patch_without_summary_change_keeps_vector(
+    auth_client: TestClient,
+    db_session: Session,
+    job_settings: Settings,
+    payload: dict[str, str],
+) -> None:
+    """要約を送らない・同じ値を送ったときは、ベクトルを残し、ジョブも積まないこと（EMB-11、T-15）。
+
+    クライアントが編集画面の全項目をそのまま送ってくる場合に、
+    要約を変えていないのに毎回作り直すのは無駄になる。
+    """
+    conversation_id = _conversation_with_vectors(auth_client, db_session)
+
+    response = auth_client.patch(f"/conversations/{conversation_id}", json=payload)
+
+    assert response.status_code == 200, response.text
+    assert _reload(db_session, conversation_id).summary_embedding is not None
+    assert _embedding_jobs(job_settings) == []
+
+
+def test_patch_survives_redis_failure(auth_client: TestClient, db_session: Session) -> None:
+    """作り直しのジョブを積めなくても、編集は成功として 200 を返すこと（EMB-10、T-16）。
+
+    利用者の編集そのものは保存できている。503 を返すと「保存されなかった」と誤解させる。
+    ベクトルは NULL のまま残り、コマンド（EMB-20）で作り直せる。
+    """
+    conversation_id = _conversation_with_vectors(auth_client, db_session)
+    # 誰も待ち受けていないポートの Redis。積もうとすると RedisError になる
+    unreachable = get_settings().model_copy(update={"redis_url": "redis://127.0.0.1:1/15"})
+    app: Any = auth_client.app
+    app.dependency_overrides[get_job_queue] = lambda: get_queue(unreachable)
+
+    response = auth_client.patch(
+        f"/conversations/{conversation_id}", json={"summary": "- 新しい要約"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["summary"] == "- 新しい要約"
+    assert _reload(db_session, conversation_id).summary_embedding is None

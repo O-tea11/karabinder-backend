@@ -109,7 +109,17 @@ def update_conversation(
     これがないと、送らなかった項目まで None で上書きされる
     （詳細は docs/05-phase3-cards-crud.md 5.2）。
     """
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    # 要約が変わるなら、前の要約のベクトルを消す（docs/specs/embeddings.md EMB-10）。
+    #
+    # 消す理由:
+    #   残すと、検索で書き換える前の内容に当たる。NULL にしておけば、
+    #   作り直しのジョブ（route が積む）が終わるまで検索に出ないだけで済む。
+    # 同じ値を送ってきたときは消さない（EMB-11）。編集画面が全項目を送ってくる場合に、
+    # 要約を変えていないのに毎回作り直すことになるため
+    if "summary" in changes and changes["summary"] != conversation.summary:
+        conversation.summary_embedding = None
+    for field, value in changes.items():
         setattr(conversation, field, value)
     db.commit()
     db.refresh(conversation)
@@ -143,6 +153,8 @@ def set_conversation_audio_key(
     conversation.audio_key = audio_key
     conversation.transcript = None
     conversation.summary = None
+    # 要約のベクトルも前の要約から作ったものなので消す（EMB-09）
+    conversation.summary_embedding = None
     # 課題も前の録音の要約から作ったものなので、一緒に消す（PAIN-20）。
     #
     # 先に flush する理由:
