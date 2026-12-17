@@ -1,0 +1,124 @@
+"""要約からタグと業界を推定するジョブ（Issue #29）。
+
+仕様は docs/specs/auto-tagging.md §6、理由は docs/19-auto-tagging.md。
+
+このジョブがやること:
+    1. 会話記録と、その要約を DB から読む
+    2. Ollama（自分たちの機械の LLM）に要約を渡し、業界とタグを選ばせる
+    3. 業界が空の名刺にだけ業界を入れ、タグを source='auto' で付ける
+    4. 推定したことを classified_at に記録する（2 回目は何もしない）
+
+要約のジョブ（app/workers/tasks/summarize.py）が、要約を保存できたときに
+このジョブを積む（ATG-03）。
+
+手で試す:
+    uv run python -m app.workers.tasks.classify <会話記録ID> <ユーザーID>
+"""
+
+import logging
+import sys
+
+from app.core.classification import classify_summary
+from app.core.config import get_settings
+from app.crud import card as crud_card
+from app.crud import conversation as crud_conversation
+from app.crud import tag as crud_tag
+from app.db.engine import SessionLocal
+from app.models.conversation import Conversation
+
+logger = logging.getLogger(__name__)
+
+# このジョブの時間の上限（ATG-17）。
+#
+# 要約（1 時間）より短くしている理由:
+#   入力は要約（数百文字）だけで、生成も 2 行。
+#   会話の長さに比例して延びることはない。
+CLASSIFY_TIMEOUT_SECONDS = 30 * 60
+
+
+def classify_conversation(conversation_id: int, user_id: int) -> str:
+    """会話記録の要約から業界とタグを推定し、名刺に反映する。
+
+    戻り値:
+        付けたタグの数と、業界を入れたかどうかだけ（ATG-18）。
+        業界名やタグ名は Redis に残さない（JOB-11）。
+
+    user_id を受け取る理由:
+        いまは使っていないが、文字起こし・要約と引数の形を揃えてある。
+        このジョブから更に別のジョブを積むときに、持ち主を引き継げるようにしておく
+        （JOB-03。要約のジョブが引き継いでいるのと同じ理由）。
+
+    会話記録が無い・要約が無い場合（ATG-19）:
+        何もせずに成功として終わる。やり直しても結果が変わらないため。
+
+    2 回目以降（ATG-16）:
+        classified_at が入っていれば何もしない。
+        これが無いと、ジョブが積み直されるたびに、
+        利用者が外した自動タグが復活する（ATG-12）。
+    """
+    settings = get_settings()
+
+    with SessionLocal() as db:
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            logger.warning("会話記録が見つかりません: id=%s", conversation_id)
+            return "会話記録が見つかりません"
+        if conversation.classified_at is not None:
+            logger.info("すでに推定済みです: id=%s", conversation_id)
+            return "すでに推定済みです"
+        if not conversation.summary:
+            logger.warning("要約がありません: id=%s", conversation_id)
+            return "要約がありません"
+
+        summary = conversation.summary
+
+    # Ollama に繋がらない・モデルが無い場合は OllamaError が外に出て、
+    # ジョブが失敗になる（ATG-20）。直してから積み直せば成功する
+    result = classify_summary(summary, settings=settings)
+
+    with SessionLocal() as db:
+        # 読み直す理由は要約のジョブと同じ（生成の間に削除・編集されうる）
+        conversation = db.get(Conversation, conversation_id)
+        if conversation is None:
+            logger.warning("推定中に会話記録が削除されました: id=%s", conversation_id)
+            return "会話記録が削除されました"
+        if conversation.classified_at is not None:
+            # 同じ会話記録のジョブが 2 つ並んだ場合。先に書いた方を残す
+            logger.info("推定中に他のジョブが推定を終えていました: id=%s", conversation_id)
+            return "すでに推定済みです"
+
+        card = conversation.card
+        industry_set = False
+        if result.industry is not None:
+            industry_set = crud_card.set_card_industry_if_empty(db, card, result.industry)
+        attached = crud_tag.attach_tags_automatically(db, card, result.tags)
+        crud_conversation.mark_conversation_classified(db, conversation)
+
+    logger.info(
+        "推定を反映しました: id=%s / タグ %d 個 / 業界 %s",
+        conversation_id,
+        attached,
+        "入れた" if industry_set else "入れず",
+    )
+    return f"タグ {attached} 個 / 業界 {'あり' if industry_set else 'なし'}"
+
+
+if __name__ == "__main__":
+    # import をここに書く理由は app/workers/tasks/ping.py と同じ
+    from app.workers.queue import enqueue
+    from app.workers.tasks.classify import (
+        classify_conversation as importable_classify,
+    )
+
+    if len(sys.argv) < 3:
+        sys.exit("使い方: uv run python -m app.workers.tasks.classify <会話記録ID> <ユーザーID>")
+    target_id = int(sys.argv[1])
+    owner_id = int(sys.argv[2])
+    job = enqueue(
+        importable_classify,
+        target_id,
+        owner_id,
+        user_id=owner_id,
+        timeout=CLASSIFY_TIMEOUT_SECONDS,
+    )
+    print(f"ジョブを積みました: {job.id}（会話記録 {target_id}）")

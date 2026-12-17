@@ -18,7 +18,7 @@
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
@@ -130,6 +130,36 @@ class CardTag(Base):
         server_default=TAG_SOURCE_MANUAL,
         default=TAG_SOURCE_MANUAL,
     )
+
+    # この付与が指しているタグ。
+    #
+    # 必要な理由（ATG-21）:
+    #   API は「名前と source」を一緒に返す。Card.tags（secondary 経由）は
+    #   中間テーブルを飛ばして Tag を読むので、source が付いてこない。
+    #   付与の側からタグを読めるようにして、両方を 1 つの形で返せるようにする。
+    #
+    # lazy="joined": この行を読むときに Tag も一緒に読む（1 行につき 1 回の問い合わせを増やさない）
+    #
+    # viewonly=True: 読むだけにする。
+    #   これが無いと「Card.tags と同じ列（card_tags.tag_id）に書く関係が 2 つある」
+    #   という警告が出る。付け外しは app/crud/tag.py の SQL が行うので、
+    #   この関係からは書かない
+    tag: Mapped[Tag] = relationship(lazy="joined", viewonly=True)
+
+    @property
+    def id(self) -> int:
+        """タグの ID。API の出力（CardTagRead）が読む。
+
+        tag_id をそのまま返す理由:
+            利用者から見た「タグの ID」はタグの ID であって、付与の ID ではない。
+            外すとき（DELETE /cards/{card_id}/tags/{tag_id}）に使うのもこちら。
+        """
+        return self.tag_id
+
+    @property
+    def name(self) -> str:
+        """タグの名前。API の出力（CardTagRead）が読む。"""
+        return self.tag.name
 
     def __repr__(self) -> str:
         """デバッグ時に中身が分かる表示にする。"""

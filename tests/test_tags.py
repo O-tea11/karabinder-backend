@@ -105,7 +105,10 @@ def test_attach_tag(auth_client: TestClient) -> None:
     assert body["name"] == "展示会A"
     assert _card_tags(auth_client, card_id) == ["展示会A"]
     [listed] = auth_client.get("/cards").json()
-    assert listed["tags"] == [body]
+    # 名刺に付いたタグには source が付く（#29、ATG-21）。
+    # 付けたのは API からなので manual。POST /cards/{id}/tags が返す形（TagRead）には
+    # source を含めない（ATG-22）ので、body と項目が 1 つ違う
+    assert listed["tags"] == [{**body, "source": "manual"}]
 
 
 def test_attach_same_tag_twice(auth_client: TestClient, db_session: Session) -> None:

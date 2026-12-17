@@ -3,7 +3,7 @@
 | 項目 | 内容 |
 |---|---|
 | 対象 Issue | #29 会話の要約からタグと業界を自動で推定する |
-| 状態 | 作業中 |
+| 状態 | レビュー待ち |
 | 作成日 | 2026-12-17 |
 | 関連 | 学習ドキュメント [19-auto-tagging.md](../19-auto-tagging.md)、[summary.md](./summary.md)（要約）、[tags.md](./tags.md)（タグ）、[cards.md](./cards.md)（`industry` 列）、[jobs.md](./jobs.md)（ジョブキュー） |
 

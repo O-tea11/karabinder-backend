@@ -22,9 +22,8 @@ import logging
 import math
 import re
 
-import httpx
-
 from app.core.config import Settings, get_settings
+from app.core.ollama import chat
 
 logger = logging.getLogger(__name__)
 
@@ -36,19 +35,11 @@ MAX_BULLETS = 5
 # 省いたと分かるようにしておかないと、モデルが前後をひと続きの会話として読んでしまう
 ELLIPSIS = "\n…（中略）…\n"
 
-# 生成の設定（SUM-07）。
-#   temperature を低くする … 同じ文字起こしから毎回だいたい同じ要約が出るようにする。
-#                            要約は創作ではないので、ばらつきは利点にならない
-#   num_predict           … 出力の上限（トークン）。箇条書き 5 行なら十分で、
-#                            モデルが延々と書き続けるのを防ぐ
-#   num_ctx               … 一度に読める長さ（トークン）。CPU ではここを広げるほど遅くなるので、
-#                            SUMMARY_MAX_INPUT_CHARS（既定 12000 文字）に指示と出力の分を
-#                            足したものが収まる程度にする。
-#                            日本語はおおよそ 1 文字 1 トークンなので 16384 とした
-_TEMPERATURE = 0.2
-_NUM_PREDICT = 400
+# 一度に読ませる長さ（トークン）。生成の設定そのもの（temperature など）は app/core/ollama.py。
+#
 # 1 回に渡すのは 1 かたまり（_CHUNK_CHARS）なので、広い num_ctx は要らない。
 # CPU ではここを広げるほど遅くなるため、必要なだけにする
+# （日本語はおおよそ 1 文字 1 トークン）
 _NUM_CTX_PART = 4096
 # まとめのときは、部分ごとの要点を全部渡すので少し広く取る
 _NUM_CTX_COMBINE = 8192
@@ -66,8 +57,6 @@ _CHUNK_CHARS = 2500
 # 箇条書きとして扱う行の始まり（SUM-09）。
 # モデルによって "- " だったり "・" だったりするので、どれも受け付けて "- " に揃える
 _BULLET_MARKS = ("- ", "-", "* ", "*", "・", "•")
-
-_SYSTEM_PROMPT = "あなたは商談の記録を整理するアシスタントです。日本語で簡潔に答えます。"
 
 # 指示を箇条書きで並べている理由:
 #   小さいモデルほど、長い説明文より短い指示の列の方が従いやすい。
@@ -115,16 +104,6 @@ _COMBINE_PROMPT_TEMPLATE = """次は、1 つの会話の文字起こしを分割
 
 部分ごとの要点:
 {parts}"""
-
-
-class SummarizationError(Exception):
-    """要約を作れなかったことを表す（SUM-18）。
-
-    例外にする理由:
-        Ollama が起動していない・モデルが用意されていないといった状態は、
-        直してから積み直せば成功する。ジョブを失敗（failed）にして
-        気づけるようにするため、黙って空の要約を保存しない。
-    """
 
 
 def trim_transcript(transcript: str, max_chars: int) -> str:
@@ -299,14 +278,14 @@ def summarize_transcript(transcript: str, *, settings: Settings | None = None) -
     )
 
     if len(chunks) == 1:
-        content = _chat(
+        content = chat(
             _USER_PROMPT_TEMPLATE.format(transcript=chunks[0]), settings, num_ctx=_NUM_CTX_PART
         )
     else:
         parts: list[str] = []
         for index, chunk in enumerate(chunks, start=1):
             logger.info("部分 %d/%d を要約しています（%d 文字）", index, len(chunks), len(chunk))
-            part = _chat(
+            part = chat(
                 _PART_PROMPT_TEMPLATE.format(index=index, total=len(chunks), chunk=chunk),
                 settings,
                 num_ctx=_NUM_CTX_PART,
@@ -319,7 +298,7 @@ def summarize_transcript(transcript: str, *, settings: Settings | None = None) -
             #   前半の要点だけを採用して後半を落とすことがあった（実機で確認）
             parts.append(f"【{index}/{len(chunks)} の要点】\n{_clean_part(part)}")
         logger.info("部分の要点をまとめています（%d 個）", len(parts))
-        content = _chat(
+        content = chat(
             _COMBINE_PROMPT_TEMPLATE.format(parts="\n".join(parts)),
             settings,
             num_ctx=_NUM_CTX_COMBINE,
@@ -350,60 +329,3 @@ def _clean_part(text: str) -> str:
         return "\n".join(bullets)
     # 箇条書きが無いときは、空行を落としてそのまま渡す（材料を失わない）
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
-
-
-def _chat(prompt: str, settings: Settings, *, num_ctx: int) -> str:
-    """Ollama に 1 回問い合わせて、返ってきた文章を返す。
-
-    stream=False にしている理由:
-        Ollama は既定で生成を少しずつ返す（ストリーミング）。
-        ここでは全部できてから使うので、受け取るのを 1 回にする方が簡単。
-    """
-    payload = {
-        "model": settings.summary_model,
-        "messages": [
-            {"role": "system", "content": _SYSTEM_PROMPT},
-            {"role": "user", "content": prompt},
-        ],
-        "stream": False,
-        "options": {
-            "temperature": _TEMPERATURE,
-            "num_predict": _NUM_PREDICT,
-            "num_ctx": num_ctx,
-        },
-    }
-    url = f"{settings.ollama_url.rstrip('/')}/api/chat"
-    try:
-        response = httpx.post(url, json=payload, timeout=settings.summary_request_timeout_seconds)
-    except httpx.HTTPError as exc:
-        # 接続できない・時間切れ。Ollama が起動していないことが多い
-        raise SummarizationError(
-            f"Ollama に接続できません（{settings.ollama_url}）: {type(exc).__name__}"
-        ) from exc
-
-    if response.status_code != httpx.codes.OK:
-        # 本文をそのまま載せない（プロンプト＝会話の中身が含まれうるため）。
-        # Ollama はエラーを {"error": "..."} で返すので、その短い文言だけを取り出す
-        detail = _error_message(response)
-        raise SummarizationError(
-            f"Ollama がエラーを返しました（HTTP {response.status_code}）: {detail}"
-        )
-
-    content = response.json().get("message", {}).get("content", "")
-    if not isinstance(content, str) or not content.strip():
-        raise SummarizationError("Ollama の応答に要約が含まれていません")
-    return content
-
-
-def _error_message(response: httpx.Response) -> str:
-    """Ollama のエラー応答から、短い説明だけを取り出す。
-
-    モデルが用意されていない場合の文言（"model ... not found" など）が入るので、
-    そのままログと例外に載せると、何をすればよいかが分かる
-    （`docker compose exec ollama ollama pull <モデル名>`）。
-    """
-    try:
-        message = response.json().get("error", "")
-    except ValueError:
-        return "（応答を読み取れませんでした）"
-    return str(message)[:200] if message else "（内容なし）"

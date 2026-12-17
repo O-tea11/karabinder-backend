@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
-from app.models.tag import CardTag, Tag
+from app.models.tag import TAG_SOURCE_AUTO, CardTag, Tag
 
 
 class TagNameConflictError(Exception):
@@ -132,6 +132,58 @@ def attach_tag(db: Session, card: Card, name: str) -> tuple[Tag, bool]:
 
     tag = db.get_one(Tag, tag_id)
     return tag, linked is not None
+
+
+def attach_tags_automatically(db: Session, card: Card, names: Sequence[str]) -> int:
+    """会話の要約から推定したタグを、名刺にまとめて付ける（ATG-10）。新しく付けた数を返す。
+
+    attach_tag と分けている理由:
+        付け方は同じだが、source が違う（manual / auto）。
+        1 つの関数に引数で混ぜると、route から source="auto" を渡せてしまい、
+        「自動で付けた」という記録が人の操作でも作れることになる。
+        呼ぶ側を分けておけば、auto を書けるのはこの関数だけになる。
+
+    すでに付いているタグを上書きしない（ATG-11）:
+        ON CONFLICT DO NOTHING なので、手動で付いている行（source='manual'）は
+        そのまま残る。人が付けた記録を自動が塗り替えない。
+
+    まとめて 1 文で入れる理由:
+        タグは最大 5 個（ATG-08）。1 個ずつ commit すると、
+        途中で失敗したときに「半分だけ付いた」状態になる。
+    """
+    if not names:
+        return 0
+
+    owner_id = card.owner_id
+    tag_ids: list[int] = []
+    for name in names:
+        tag_id = db.scalar(
+            insert(Tag)
+            .values(owner_id=owner_id, name=name)
+            .on_conflict_do_nothing(index_elements=[Tag.owner_id, Tag.name])
+            .returning(Tag.id)
+        )
+        if tag_id is None:
+            # もうあった（手動で作ったタグと同じ名前のことがある）
+            tag_id = db.scalars(
+                select(Tag.id).where(Tag.owner_id == owner_id, Tag.name == name)
+            ).one()
+        tag_ids.append(tag_id)
+
+    linked = db.scalars(
+        insert(CardTag)
+        .values(
+            [
+                {"card_id": card.id, "tag_id": tag_id, "source": TAG_SOURCE_AUTO}
+                for tag_id in tag_ids
+            ]
+        )
+        .on_conflict_do_nothing(index_elements=[CardTag.card_id, CardTag.tag_id])
+        .returning(CardTag.tag_id)
+    ).all()
+    db.commit()
+    _forget_loaded_tags(db, card)
+    return len(linked)
 
 
 def detach_tag(db: Session, card: Card, tag_id: int) -> bool:
