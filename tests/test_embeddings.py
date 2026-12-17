@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -23,7 +24,10 @@ from app.core.embeddings import EMBEDDING_DIMENSIONS, has_summary_text
 from app.core.ollama import OllamaError
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.queue import get_queue
 from app.workers.tasks import embeddings as embeddings_task
+from app.workers.tasks import pain_points as pain_points_task
+from tests.auth_helpers import LoggedInUser
 
 MET_AT = "2026-12-08T10:30:00+09:00"
 SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっている\n- 来週までに見積もりを送る"
@@ -462,3 +466,125 @@ def test_job_result_contains_no_text(
 
     assert "在庫" not in result
     assert "0.1" not in result
+
+
+# ======================================================== 課題の抽出からの連携（EMB-12・EMB-13）
+
+
+@pytest.fixture
+def pain_points_worker(
+    db_session: Session, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """課題の抽出のジョブを、テストの DB・テスト用の Redis（DB 15）で動かす。
+
+    get_settings を差し替える理由:
+        抽出のジョブは自分で get_settings() を呼び、その redis_url にベクトルのジョブを積む。
+        差し替えないと、開発用の Redis（DB 0）に積んでしまう。
+    """
+
+    @contextmanager
+    def session_factory() -> Iterator[Session]:
+        yield db_session
+
+    monkeypatch.setattr(pain_points_task, "SessionLocal", session_factory)
+    monkeypatch.setattr(pain_points_task, "get_settings", lambda: job_settings)
+
+
+def _fake_pain_points(monkeypatch: pytest.MonkeyPatch, result: list[str]) -> None:
+    monkeypatch.setattr(
+        pain_points_task,
+        "extract_pain_points_from_summary",
+        lambda summary, *, settings=None: result,
+    )
+
+
+def _embedding_jobs(settings: Settings) -> list[Any]:
+    """キューに積まれたベクトルのジョブだけを取り出す。"""
+    return [
+        job
+        for job in get_queue(settings).get_jobs()
+        if job.func_name == "app.workers.tasks.embeddings.embed_conversation"
+    ]
+
+
+@pytest.mark.parametrize("points", [["在庫管理が手作業", "採用が進まない"], []])
+def test_pain_points_job_enqueues_the_embedding_job(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    pain_points_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+    points: list[str],
+) -> None:
+    """課題を保存したら、積んだ人の user_id でベクトルのジョブを積むこと（EMB-12・EMB-13、T-10）。
+
+    課題が 0 件でも積む。要約のベクトルは課題の有無によらず要るため。
+    """
+    _fake_pain_points(monkeypatch, points)
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
+
+    jobs = _embedding_jobs(job_settings)
+    assert len(jobs) == 1
+    assert jobs[0].args == (conversation_id,)
+    assert jobs[0].meta["user_id"] == logged_in_user.id
+
+
+def test_pain_points_job_does_not_enqueue_when_not_saved(
+    auth_client: TestClient,
+    db_session: Session,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    pain_points_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """課題を保存しなかったときは、ベクトルのジョブを積まないこと（EMB-12、T-11）。
+
+    要約が無い・抽出の間に要約が変わった（PAIN-16・PAIN-17）。
+    後者では、要約を書き換えた側（PATCH）が自分でベクトルのジョブを積む（EMB-10）。
+    """
+    card_id = _create_card(auth_client)
+    no_summary_id = _create_conversation(auth_client, card_id)
+    changed_id = _create_conversation(auth_client, card_id, summary=SUMMARY)
+
+    def extract_and_rewrite(summary: str, *, settings: Settings | None = None) -> list[str]:
+        conversation = db_session.get(Conversation, changed_id)
+        assert conversation is not None
+        conversation.summary = "- 手で書き直した要約"
+        db_session.commit()
+        return ["在庫管理が手作業"]
+
+    monkeypatch.setattr(pain_points_task, "extract_pain_points_from_summary", extract_and_rewrite)
+
+    pain_points_task.extract_pain_points(no_summary_id, logged_in_user.id)
+    pain_points_task.extract_pain_points(changed_id, logged_in_user.id)
+
+    assert _embedding_jobs(job_settings) == []
+
+
+def test_pain_points_job_survives_redis_failure(
+    auth_client: TestClient,
+    db_session: Session,
+    logged_in_user: LoggedInUser,
+    pain_points_worker: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ベクトルのジョブを積めなくても、課題は保存して成功で終えること（EMB-12）。
+
+    課題の保存は終わっているので、ジョブ全体を失敗にすると、
+    「課題が無い」と誤解させる。ベクトルは NULL のまま残り、コマンドで作り直せる。
+    """
+    _fake_pain_points(monkeypatch, ["在庫管理が手作業"])
+
+    def broken_enqueue(*args: Any, **kwargs: Any) -> Any:
+        raise RedisError("Redis に繋がらない")
+
+    monkeypatch.setattr(pain_points_task, "enqueue", broken_enqueue)
+    conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
+
+    result = pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
+
+    assert result.endswith("（ベクトルのジョブは積めませんでした）")
+    saved = _reload(db_session, conversation_id).pain_points
+    assert [p.text for p in saved] == ["在庫管理が手作業"]

@@ -8,7 +8,8 @@
     3. その会話の課題（pain_points）を全部入れ替える
 
 要約のジョブ（app/workers/tasks/summarize.py）が、要約を保存できたときに
-このジョブを積む（PAIN-12）。
+このジョブを積む（PAIN-12）。課題を保存したら、ベクトルのジョブ
+（app/workers/tasks/embeddings.py）を積む（docs/specs/embeddings.md EMB-12）。
 
 手で試す:
     uv run python -m app.workers.tasks.pain_points <会話記録ID> <ユーザーID>
@@ -19,6 +20,7 @@
 import logging
 import sys
 
+from redis.exceptions import RedisError
 from sqlalchemy import delete
 
 from app.core.config import get_settings
@@ -26,15 +28,21 @@ from app.core.pain_points import extract_pain_points_from_summary
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.workers.queue import enqueue
+from app.workers.tasks.embeddings import embed_conversation
 
 logger = logging.getLogger(__name__)
 
 
-def extract_pain_points(conversation_id: int) -> str:
+def extract_pain_points(conversation_id: int, user_id: int) -> str:
     """会話記録の要約から課題を抜き出し、pain_points を入れ替える。
 
     戻り値:
         保存した件数だけ（課題の本文は Redis に残さない。JOB-11、PAIN-19）。
+
+    user_id を受け取る理由（PAIN-13、EMB-13）:
+        課題を保存したあとにベクトルのジョブを積むときに、
+        「誰が積んだか」を引き継ぐため（JOB-03）。要約のジョブと同じ形。
 
     時間の上限を既定（10 分）のままにしている理由（PAIN-14）:
         読むのは 5 行ほどの要約で、問い合わせは 1 回だけ。
@@ -113,12 +121,30 @@ def extract_pain_points(conversation_id: int) -> str:
         db.commit()
 
     logger.info("課題を保存しました: id=%s / %d 件", conversation_id, len(points))
+
+    # ベクトルのジョブを積む（EMB-12）。
+    #
+    # ここで積む理由:
+    #   要約と課題がそろったところで、1 回でまとめて変換するため（EMB-14）。
+    #   課題が 0 件でも積む（要約のベクトルは課題の有無によらず要る）。
+    #   保存しなかったとき（会話記録が無い・要約が変わった）は積まない。
+    #   要約が変わったときは、書き換えた側（PATCH）が積んでいる（EMB-10）。
+    #
+    # 積めなかったときに失敗にしない理由は要約のジョブと同じ（SUM-24・SUM-25）:
+    #   課題の保存は終わっている。ベクトルは NULL のまま残り、
+    #   `uv run python -m app.workers.tasks.embeddings --missing` で作り直せる
+    try:
+        enqueue(embed_conversation, conversation_id, user_id=user_id, settings=settings)
+    except RedisError:
+        logger.exception("ベクトルのジョブを積めませんでした: id=%s", conversation_id)
+        return f"{len(points)} 件（ベクトルのジョブは積めませんでした）"
+
     return f"{len(points)} 件"
 
 
 if __name__ == "__main__":
     # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    from app.workers.queue import enqueue
+    # （enqueue は、ベクトルのジョブを積むためにモジュールの先頭で import 済み）
     from app.workers.tasks.pain_points import (
         extract_pain_points as importable_extract,
     )
@@ -127,5 +153,5 @@ if __name__ == "__main__":
         sys.exit("使い方: uv run python -m app.workers.tasks.pain_points <会話記録ID> <ユーザーID>")
     target_id = int(sys.argv[1])
     owner_id = int(sys.argv[2])
-    job = enqueue(importable_extract, target_id, user_id=owner_id)
+    job = enqueue(importable_extract, target_id, owner_id, user_id=owner_id)
     print(f"ジョブを積みました: {job.id}（会話記録 {target_id}）")
