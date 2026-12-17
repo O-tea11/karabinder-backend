@@ -46,6 +46,7 @@
 | `audio_key` | varchar(1024) | 可 | 録音の場所（オブジェクトストレージのキー）。詳細は [conversation-audio.md](./conversation-audio.md) |
 | `transcript` | text | 可 | 文字起こしの全文 |
 | `summary` | text | 可 | 要約 |
+| `classified_at` | timestamptz | 可 | タグと業界を推定した日時（#29。[auto-tagging.md](./auto-tagging.md) `ATG-15`） |
 | `created_at` | timestamptz | 不可 | 登録日時。DB が入れる |
 | `updated_at` | timestamptz | 不可 | 最終更新日時。DB が入れる |
 
@@ -202,3 +203,4 @@ API のテストは `tests/test_conversations_api.py`。
 | 2026-12-09 | #13 で出力を 2 つの形に分け（CONV-27〜CONV-29）、1 件取得（CONV-30）を追加。CONV-20 の未解決事項を解決済みにした |
 | 2026-12-11 | #20 で `audio_url` 列を `audio_key` に改名し、入力から外した（CONV-31）。録音の API は conversation-audio.md に分けた |
 | 2026-12-08 | セルフレビューで追記: 一覧の応答の大きさ（CONV-20 の注記）を #13 で決める未解決事項として記録 |
+| 2026-12-17 | `classified_at` を追加（#29、`ATG-15`）。推定を会話記録ごとに 1 度だけにするため |
