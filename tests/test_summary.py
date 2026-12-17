@@ -37,6 +37,8 @@ from app.core.summarize import (
     trim_transcript,
 )
 from app.models.conversation import Conversation
+from app.workers.queue import get_queue
+from app.workers.tasks import classify as classify_task
 from app.workers.tasks import summarize as summarize_task
 from tests.auth_helpers import LoggedInUser
 
@@ -430,6 +432,46 @@ def test_summarize_transcript_reports_an_unreachable_ollama() -> None:
 
     with pytest.raises(OllamaError, match=r"127\.0\.0\.1:9"):
         summarize_transcript(TRANSCRIPT, settings=broken)
+
+
+# ================================================================ 推定への連携
+
+
+def test_job_enqueues_the_classify_job(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    job_settings: Settings,
+    worker_session: None,
+    fake_summarizer: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """要約を保存したら、タグと業界の推定のジョブを積むこと。
+
+    docs/specs/auto-tagging.md の ATG-03・T-09。
+
+    なぜ要るか（セルフレビューで気づいた）:
+        仕様（T-09）に書いたのにテストが無かった。
+        文字起こし → 要約の連携は tests/test_transcription.py で確かめているのに、
+        要約 → 推定の連携だけが抜けていた。
+    """
+    conversation_id = _create_conversation(auth_client, transcript=TRANSCRIPT)
+    # ジョブは自分で設定を読む（worker には依存関係が無い）。
+    # テスト用の Redis（DB 15）に積ませるため、ここで差し替える
+    monkeypatch.setattr(summarize_task, "get_settings", lambda: job_settings)
+
+    summarize_task.summarize_conversation(conversation_id, logged_in_user.id)
+
+    jobs = [
+        job
+        for job in get_queue(job_settings).get_jobs()
+        if job.func_name == "app.workers.tasks.classify.classify_conversation"
+    ]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert job.args == (conversation_id, logged_in_user.id)
+    # 積んだ人を引き継ぐ（JOB-03。これが無いと誰も結果を見られない）
+    assert job.meta["user_id"] == logged_in_user.id
+    assert job.timeout == classify_task.CLASSIFY_TIMEOUT_SECONDS
 
 
 # ================================================================ 録音からの連携

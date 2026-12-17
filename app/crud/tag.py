@@ -208,12 +208,19 @@ def detach_tag(db: Session, card: Card, tag_id: int) -> bool:
 
 
 def _forget_loaded_tags(db: Session, card: Card) -> None:
-    """読み込み済みの card.tags を捨て、次に触れたときに DB から読み直させる。
+    """読み込み済みのタグを捨て、次に触れたときに DB から読み直させる。
 
     なぜ必要か:
         attach_tag・detach_tag は card.tags を通さず、SQL（INSERT・DELETE）で
         card_tags を直接書き換える。セッションは expire_on_commit=False なので、
         commit しても読み込み済みの card.tags は古いまま残る。
         同じセッションで名刺を返すと、付けたはずのタグが出てこない。
+
+    tag_links も捨てる理由（#29 のセルフレビューで気づいた）:
+        API が返すタグ（CardRead.tags）は tag_links から読む（ATG-21）。
+        tags だけを捨てても、読み込み済みの tag_links が古いままだと、
+        同じセッションで名刺を返したときに、付けたはずのタグが出てこない。
+        いまはタグを付け外しした直後に名刺を返す経路が無いので表には出ないが、
+        「読み直させる」という約束が片方だけになっているのは危ない。
     """
-    db.expire(card, ["tags"])
+    db.expire(card, ["tags", "tag_links"])
