@@ -22,6 +22,7 @@
 import logging
 import sys
 
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, undefer
 
@@ -29,9 +30,11 @@ from app.core.config import Settings, get_settings
 from app.core.embeddings import embed_texts, has_summary_text
 from app.crud.conversation import list_conversations_missing_embeddings
 from app.db.engine import SessionLocal
+from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
 from app.workers.queue import enqueue
+from app.workers.tasks.clusters import enqueue_cluster_rebuild
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +48,8 @@ def embed_conversation(conversation_id: int) -> str:
     引数を ID だけにしている理由:
         ほかのジョブと同じ。RQ はジョブの引数を Redis に保存するので、
         会話の中身を渡さず、必要なものは worker が取りに行く。
-        このジョブは次のジョブを積まないので、user_id も要らない。
+        次に積むグループの作り直し（CLU-11）は名刺の持ち主の分なので、
+        user_id も引数に持たず、保存のときに名刺から読む。
 
     セッションを 2 回に分ける理由:
         変換の間（Ollama の応答待ち）に DB の接続とロックを抱えたままにしないため
@@ -135,6 +139,7 @@ def embed_conversation(conversation_id: int) -> str:
         )
         for row in rows:
             row.embedding = pain_point_vectors[row.id]
+        owner_id = db.scalar(select(Card.owner_id).where(Card.id == conversation.card_id))
         db.commit()
 
     logger.info(
@@ -143,7 +148,21 @@ def embed_conversation(conversation_id: int) -> str:
         saved_summary,
         len(rows),
     )
-    return f"要約 {saved_summary} 件・課題 {len(rows)} 件"
+    result = f"要約 {saved_summary} 件・課題 {len(rows)} 件"
+
+    # 課題のベクトルを保存したら、持ち主のグループを作り直す（docs/specs/clusters.md CLU-11）。
+    #
+    # 要約のベクトルだけのときは積まない（グループ分けに使うのは課題のベクトルだけ）。
+    # 積めなかったときに失敗にしない理由は課題の抽出のジョブと同じ:
+    #   ベクトルの保存は終わっている。グループは
+    #   `uv run python -m app.workers.tasks.clusters <ユーザーID>` で作り直せる
+    if rows and owner_id is not None:
+        try:
+            enqueue_cluster_rebuild(owner_id, settings=settings)
+        except RedisError:
+            logger.exception("グループの作り直しを積めませんでした: user_id=%s", owner_id)
+            return f"{result}（グループの作り直しは積めませんでした）"
+    return result
 
 
 def enqueue_missing(db: Session, *, settings: Settings | None = None) -> int:

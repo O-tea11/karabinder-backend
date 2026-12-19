@@ -81,6 +81,16 @@ class PainPoint(Base):
         Vector(EMBEDDING_DIMENSIONS), deferred=True
     )
 
+    # どのグループに入っているか（docs/specs/clusters.md CLU-02・CLU-04）。
+    # NULL はどこにも入っていない。
+    #
+    # ondelete="SET NULL": グループを作り直すとき、ジョブは前のグループの行を消す。
+    #   消したグループに入っていた課題は、DB が NULL に戻す（課題そのものは消さない）。
+    # index=True: 「このグループの課題を全部出す」（#33）で、毎回この列で絞り込むため
+    cluster_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pain_point_clusters.id", ondelete="SET NULL"), index=True
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
