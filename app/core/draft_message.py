@@ -111,8 +111,16 @@ def format_met_at(met_at: datetime) -> str:
         met_at は timezone 付きで保存されており、UTC で返ることがある。
         そのまま日付だけを取ると、夜に会った場合に前日になる。
         CSV の書き出し（app/core/card_export.py）と同じ JST を使う。
+
+    strftime を使わず f-string で組み立てる理由（実機で分かった）:
+        最初は strftime("%Y年%-m月%-d日") と書いていた。
+        %-m・%-d（ゼロ埋めなし）は glibc の拡張で、Windows の strftime には無く、
+        ValueError: Invalid format string になる。
+        開発環境（Linux）と CI（Linux）では通るため、Windows で動かすまで気づけなかった。
+        alembic.ini に日本語を書けないのと同じ、OS によって結果が変わる書き方。
     """
-    return met_at.astimezone(JST).strftime("%Y年%-m月%-d日")
+    local = met_at.astimezone(JST)
+    return f"{local.year}年{local.month}月{local.day}日"
 
 
 def build_prompt(

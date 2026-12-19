@@ -25,6 +25,7 @@
     *.yml           Docker Compose / GitHub Actions はいずれも UTF-8
 """
 
+import ast
 from pathlib import Path
 
 # tests/ の 1 つ上がリポジトリのルート
@@ -55,3 +56,56 @@ def test_ini_files_are_ascii_only() -> None:
                 "日本語の説明は alembic/env.py か docs/ に書いてください。"
             )
             raise AssertionError(message) from exc
+
+
+def test_no_platform_dependent_strftime_codes() -> None:
+    """app/ の中で %-m・%-d のような書式指定を使っていないこと。
+
+    なぜこのテストが必要なのか:
+        strftime のゼロ埋めなしの指定（パーセントとハイフンを続ける書き方）は
+        glibc の拡張で、Windows の strftime には無い。使うと次の例外になる。
+
+            ValueError: Invalid format string
+
+        #34 でお礼メールの日付に使ってしまい、Linux の開発環境と CI では通るのに、
+        Windows で API が 500 を返した。alembic.ini のエンコーディングと同じく、
+        CI では検出できない種類の不具合なので、ファイルの内容を検査する。
+
+    ast で文字列だけを見る理由:
+        行の文字列として探すと、この書き方を説明したコメントや docstring まで
+        引っかかる（最初の実装がそうなった）。
+        構文木から文字列を取り出せば、コメントは対象に入らない。
+        docstring も文字列なので、各定義の先頭の文字列は除く。
+
+    直し方:
+        f"{dt.year}年{dt.month}月{dt.day}日" のように組み立てる。
+        ゼロ埋めでよければ %m・%d を使う（どの OS でも動く）。
+    """
+    offenders = []
+    for path in sorted((REPO_ROOT / "app").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                continue
+            if id(node) in docstrings or "%-" not in node.value:
+                continue
+            offenders.append(f"{path.relative_to(REPO_ROOT)}:{node.lineno}")
+
+    assert not offenders, "Windows で動かない書式指定があります: " + ", ".join(offenders)
+
+
+def _docstring_nodes(tree: ast.Module) -> set[int]:
+    """モジュール・クラス・関数の docstring にあたる文字列の id を集める。"""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        first = node.body[0] if node.body else None
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            found.add(id(first.value))
+    return found
