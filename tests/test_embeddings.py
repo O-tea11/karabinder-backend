@@ -212,8 +212,14 @@ def test_api_does_not_return_vectors(auth_client: TestClient, db_session: Sessio
 
 
 @pytest.fixture
-def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+def worker_session(
+    db_session: Session, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ジョブが開く DB セッションを、テストのセッションに差し替える。
+
+    設定もテスト用の Redis（DB 15）に向ける。課題のベクトルを保存したジョブは
+    グループの作り直しを積む（docs/specs/clusters.md CLU-11）ので、
+    差し替えないと開発用の Redis にジョブが積まれる。
 
     理由は tests/test_pain_points.py の同名のフィクスチャと同じ
     （worker は SessionLocal で自分でセッションを開くので、
@@ -225,6 +231,7 @@ def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
         yield db_session
 
     monkeypatch.setattr(embeddings_task, "SessionLocal", session_factory)
+    monkeypatch.setattr(embeddings_task, "get_settings", lambda: job_settings)
 
 
 class FakeEmbedder:

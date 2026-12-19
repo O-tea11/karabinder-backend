@@ -99,16 +99,28 @@ def cluster_by_average_linkage(
     return sorted(groups, key=lambda group: (-len(group), group[0]))
 
 
+def central_order(vectors: list[list[float]]) -> list[int]:
+    """グループの要素の添字を、ほかの要素との近さの平均が高い順（真ん中に近い順）に並べる。
+
+    グループ名を作るとき、課題が多いグループでは真ん中に近いものから順にモデルへ渡す
+    （端の課題は、グループの内容をあまり表していないことが多い）。
+    同じ近さなら添字の小さい順（結果を毎回同じにする。CLU-07）。
+    """
+    matrix = np.asarray(vectors, dtype=np.float64)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    matrix = matrix / np.where(norms == 0, 1, norms)
+    totals = (matrix @ matrix.T).sum(axis=1)
+    # stable な並べ替えで、同じ値のときに元の順（添字の小さい順）を保つ
+    return [int(index) for index in np.argsort(-totals, kind="stable")]
+
+
 def medoid_index(vectors: list[list[float]]) -> int:
     """グループの中で、ほかの要素との近さの平均がいちばん高い要素の添字（CLU-10）。
 
     グループ名を作れなかったときに、その課題の文をそのまま名前にする。
     いちばん「真ん中」にある課題なら、グループの内容をいちばんよく表している。
     """
-    matrix = np.asarray(vectors, dtype=np.float64)
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    matrix = matrix / np.where(norms == 0, 1, norms)
-    return int(np.argmax((matrix @ matrix.T).sum(axis=1)))
+    return central_order(vectors)[0]
 
 
 # モデルの出力の、名前の前に付きがちな飾り（CLU-09）

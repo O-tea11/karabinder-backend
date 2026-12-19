@@ -223,6 +223,13 @@ class Settings(BaseSettings):
     #   （docs/23-semantic-search.md §5）。
     #   それより短いと、起動直後の最初の検索が必ず失敗する
     search_request_timeout_seconds: int = 30
+    # 課題をグループにまとめるときの、グループ同士の近さの下限（docs/specs/clusters.md CLU-05）。
+    #
+    # 0.70 にしている理由（本物の bge-m3 で測った。docs/23-pain-point-clusters.md §3）:
+    #   0.65 では「採用が進まない」と「資金繰りが厳しい」が同じグループに入った。
+    #   0.70 なら、採用の話・資金の話がそれぞれ別のグループになり、混ざらなかった。
+    #   0.75 では「資金繰りが厳しい」と「銀行の融資が下りない」まで分かれた
+    cluster_min_similarity: float = 0.70
 
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
