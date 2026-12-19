@@ -83,6 +83,10 @@ def test_medoid_is_the_most_central_member() -> None:
         ("", None),
         ("   \n", None),
         ("「」", None),
+        # 日本語の文字コードで書けない文字（中国語の簡体字）を含む名前は使わない。
+        # 実機で qwen2.5 が「採用难」（难 は「難」の簡体字）と出した（CLU-19）
+        ("採用难", None),
+        ("IT 化の遅れ", "IT 化の遅れ"),
     ],
 )
 def test_parse_cluster_name(output: str, expected: str | None) -> None:

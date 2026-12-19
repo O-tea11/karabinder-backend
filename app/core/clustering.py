@@ -159,11 +159,27 @@ def parse_cluster_name(text: str) -> str | None:
         line = _LABEL.sub("", line)
         line = line.strip().strip(_QUOTES).strip().rstrip("。．.")
         if line:
-            return line[:MAX_CLUSTER_NAME_CHARS]
+            return line[:MAX_CLUSTER_NAME_CHARS] if _is_japanese_text(line) else None
         if raw_line.strip():
             # 飾りだけの行（「」など）。その次の行は説明であることが多いので、名前は無しとする
             return None
     return None
+
+
+def _is_japanese_text(text: str) -> bool:
+    """日本語の文字コード（CP932）で書ける文字だけでできているか（CLU-09）。
+
+    qwen2.5 は中国語も学んだモデルで、日本語で答えさせても簡体字が混ざることがある
+    （実機で「採用难」と出した。难 は「難」の簡体字）。簡体字の多くは CP932 に無いので、
+    CP932 で書けない名前は使わず、真ん中の課題の文で代える（CLU-10）。
+
+    日本語と同じ字形の簡体字（「学」など）は見分けられないが、それは日本語として読めるので困らない。
+    """
+    try:
+        text.encode("cp932")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def name_cluster(pain_points: list[str], *, settings: Settings | None = None) -> str | None:
