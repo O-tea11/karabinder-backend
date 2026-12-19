@@ -1,6 +1,6 @@
 """要約と課題のベクトルを作って保存するジョブ（docs/specs/embeddings.md §5）。
 
-理由は docs/21-embeddings.md。
+理由は docs/22-embeddings.md。
 
 流れ:
     課題の抽出のジョブが課題を保存する、または要約が手で書き換えられる

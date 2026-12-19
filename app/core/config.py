@@ -192,7 +192,7 @@ class Settings(BaseSettings):
     #   文章を生成するモデル（qwen2.5）と、文章をベクトルにするモデルは別物で、
     #   1 つのモデルで両方はできない。
     #
-    # bge-m3 にしている理由（docs/21-embeddings.md §2）:
+    # bge-m3 にしている理由（docs/22-embeddings.md §2）:
     #   日本語を含む多言語向けで、約 1.2 GB と CPU でも動かせる大きさのため。
     #
     # 変えるときの注意:

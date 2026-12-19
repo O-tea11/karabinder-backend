@@ -1,6 +1,6 @@
 """要約と課題を、意味の近さを測れるベクトルにする（docs/specs/embeddings.md）。
 
-理由は docs/21-embeddings.md。
+理由は docs/22-embeddings.md。
 
 FastAPI にも DB にも依存させない:
     「この文章の列をベクトルの列にする」だけを行う。何を変換に回し、

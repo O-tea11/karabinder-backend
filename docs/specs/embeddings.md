@@ -5,7 +5,7 @@
 | 対象 Issue | #30 会話と課題のベクトルを pgvector に保存する |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-17 |
-| 関連 | 学習ドキュメント [21-embeddings.md](../21-embeddings.md)、[pain-points.md](./pain-points.md)（課題）、[summary.md](./summary.md)（要約）、[conversations.md](./conversations.md)、[jobs.md](./jobs.md)、#31（意味検索）、#32（課題のグループ化） |
+| 関連 | 学習ドキュメント [22-embeddings.md](../22-embeddings.md)、[pain-points.md](./pain-points.md)（課題）、[summary.md](./summary.md)（要約）、[conversations.md](./conversations.md)、[jobs.md](./jobs.md)、#31（意味検索）、#32（課題のグループ化） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。
@@ -145,4 +145,4 @@ pgvector 拡張（`CREATE EXTENSION vector`）を有効にするマイグレー�
 | 日付 | 内容 |
 |---|---|
 | 2026-12-17 | 初版（#30） |
-| 2026-12-17 | `EMB-23` を実施（#30）。`bge-m3` を Docker のメモリ 3.8 GB の機械で読み込めた。ダミーの 6 文で、どの文も言い換えの相手がいちばん近かった（0.71〜0.77。関係の無いもの同士は 0.50〜0.65）。6 文の変換は 2 回目で 1.8 秒（[21-embeddings.md](../21-embeddings.md) §7） |
+| 2026-12-17 | `EMB-23` を実施（#30）。`bge-m3` を Docker のメモリ 3.8 GB の機械で読み込めた。ダミーの 6 文で、どの文も言い換えの相手がいちばん近かった（0.71〜0.77。関係の無いもの同士は 0.50〜0.65）。6 文の変換は 2 回目で 1.8 秒（[22-embeddings.md](../22-embeddings.md) §7） |

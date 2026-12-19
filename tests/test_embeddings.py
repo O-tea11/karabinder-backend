@@ -163,7 +163,7 @@ def test_vectors_round_trip(auth_client: TestClient, db_session: Session) -> Non
 
     reloaded = db_session.get(Conversation, conversation_id)
     assert reloaded is not None
-    # 読み出しも list[float]（numpy の配列ではない）。docs/21-embeddings.md §3 の説明の根拠
+    # 読み出しも list[float]（numpy の配列ではない）。docs/22-embeddings.md §3 の説明の根拠
     assert isinstance(reloaded.summary_embedding, list)
     assert len(reloaded.summary_embedding) == EMBEDDING_DIMENSIONS
     assert reloaded.pain_points[0].embedding is not None
