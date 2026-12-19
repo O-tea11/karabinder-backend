@@ -84,10 +84,18 @@ class World:
         self.yamada = _create_card(client, "山田")
         self.suzuki = _create_card(client, "鈴木")
         self.tanaka = _create_card(client, "田中")
-        yamada_old = _create_conversation(client, self.yamada, "2026-11-01T10:00:00+09:00")
-        yamada_new = _create_conversation(client, self.yamada, "2026-12-10T10:00:00+09:00")
-        suzuki = _create_conversation(client, self.suzuki, "2026-12-01T10:00:00+09:00")
-        tanaka = _create_conversation(client, self.tanaka, "2026-12-05T10:00:00+09:00")
+        self.yamada_old = yamada_old = _create_conversation(
+            client, self.yamada, "2026-11-01T10:00:00+09:00"
+        )
+        self.yamada_new = yamada_new = _create_conversation(
+            client, self.yamada, "2026-12-10T10:00:00+09:00"
+        )
+        self.suzuki_conversation = suzuki = _create_conversation(
+            client, self.suzuki, "2026-12-01T10:00:00+09:00"
+        )
+        self.tanaka_conversation = tanaka = _create_conversation(
+            client, self.tanaka, "2026-12-05T10:00:00+09:00"
+        )
 
         # 山田さんは在庫の課題を 2 回の会話で 2 件。在庫のグループの人数は 1 と数える
         self.yamada_old_stock = _pain_point(db, yamada_old, "在庫管理が手作業", self.stock)
@@ -185,23 +193,34 @@ def test_cards_returns_members_and_their_pain_points(auth_client: TestClient, wo
     assert response.status_code == 200, response.text
     body = response.json()
     assert [item["card"]["name"] for item in body] == ["山田", "田中", "鈴木"]
-    assert body[0]["pain_points"] == [
-        {
-            "id": world.yamada_new_stock,
-            "text": "棚卸しが大変",
-            "conversation_id": body[0]["pain_points"][0]["conversation_id"],
-        },
-        {
-            "id": world.yamada_old_stock,
-            "text": "在庫管理が手作業",
-            "conversation_id": body[0]["pain_points"][1]["conversation_id"],
-        },
+    assert [item["pain_points"] for item in body] == [
+        [
+            {
+                "id": world.yamada_new_stock,
+                "text": "棚卸しが大変",
+                "conversation_id": world.yamada_new,
+            },
+            {
+                "id": world.yamada_old_stock,
+                "text": "在庫管理が手作業",
+                "conversation_id": world.yamada_old,
+            },
+        ],
+        [
+            {
+                "id": world.tanaka_stock,
+                "text": "倉庫が狭い",
+                "conversation_id": world.tanaka_conversation,
+            }
+        ],
+        [
+            {
+                "id": world.suzuki_stock,
+                "text": "在庫の数が合わない",
+                "conversation_id": world.suzuki_conversation,
+            }
+        ],
     ]
-    assert (
-        body[0]["pain_points"][0]["conversation_id"] != body[0]["pain_points"][1]["conversation_id"]
-    )
-    assert [p["text"] for p in body[1]["pain_points"]] == ["倉庫が狭い"]
-    assert [p["text"] for p in body[2]["pain_points"]] == ["在庫の数が合わない"]
     # 名刺は GET /cards の 1 件と同じ形（最後に会った日時・タグを含む）
     assert set(body[0]["card"]) == set(auth_client.get("/cards").json()[0])
     assert body[0]["card"]["last_met_at"].startswith("2026-12-10")
