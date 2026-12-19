@@ -46,7 +46,7 @@ from app.workers.queue import JOB_RESULT_TTL_SECONDS, enqueue, fetch_job, get_re
 logger = logging.getLogger(__name__)
 
 # ジョブの時間の上限（CLU-17）。
-# グループ名の生成は、CPU では 1 つに 1〜3 分かかった（docs/23-pain-point-clusters.md §5）。
+# グループ名の生成は、CPU では 1 つに 30 秒〜2 分半かかった（docs/23-pain-point-clusters.md §5）。
 # グループが 10 を超えると、既定の 10 分では足りない
 CLUSTER_JOB_TIMEOUT_SECONDS = 60 * 60
 
@@ -66,7 +66,7 @@ def cluster_pain_points(user_id: int) -> str:
         件数だけ（課題の本文もグループ名も Redis に残さない。JOB-11、CLU-16）。
 
     セッションを 2 回に分ける理由:
-        名前の生成（Ollama の応答待ち）は 1 つに数分かかる。その間 DB の接続とロックを
+        名前の生成（Ollama の応答待ち）は 1 つに数十秒〜数分かかる。その間 DB の接続とロックを
         抱えたままにしないため（ほかのジョブと同じ）。そのぶん、保存の前に読み直して確かめる。
 
     Ollama に繋がらない場合（CLU-15）:
