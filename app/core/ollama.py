@@ -2,6 +2,7 @@
 
 要約（app/core/summarize.py）と、タグ・業界の推定（app/core/classification.py）の
 両方から使う。HTTP の組み立てとエラーの扱いを 1 か所にまとめるためのモジュール。
+課題の抽出（app/core/pain_points.py）と、ベクトルへの変換（app/core/embeddings.py）も使う。
 
 分けている理由:
     #26 の時点では要約だけだったので summarize.py の中に書いていたが、
@@ -91,6 +92,43 @@ def chat(
     if not isinstance(content, str) or not content.strip():
         raise OllamaError("Ollama の応答が空でした")
     return content
+
+
+def embed(texts: list[str], settings: Settings) -> list[list[float]]:
+    """Ollama で文章をベクトル（埋め込み）にする（docs/specs/embeddings.md EMB-01・EMB-02）。
+
+    複数の文章を 1 回で渡す理由:
+        要約と課題（最大 5 件）を 1 件ずつ問い合わせると、そのたびに
+        HTTP の往復とモデルの準備が入る。/api/embed は配列を受け取れるので、
+        会話記録 1 件ぶんを 1 回で済ませる（EMB-14）。
+
+    返ってきた数を確かめる理由:
+        呼ぶ側は「渡した順に返る」ことを前提に、要約と課題にベクトルを対応させる。
+        数が足りないまま対応させると、課題に別の課題のベクトルが入ってしまう。
+
+    chat と同じく、失敗はすべて OllamaError にする（呼ぶ側が httpx を知らずに済むように）。
+    """
+    payload = {"model": settings.embedding_model, "input": texts}
+    url = f"{settings.ollama_url.rstrip('/')}/api/embed"
+    try:
+        response = httpx.post(url, json=payload, timeout=settings.summary_request_timeout_seconds)
+    except httpx.HTTPError as exc:
+        raise OllamaError(
+            f"Ollama に接続できません（{settings.ollama_url}）: {type(exc).__name__}"
+        ) from exc
+
+    if response.status_code != httpx.codes.OK:
+        # 本文をそのまま載せない理由は chat と同じ（送った文章が含まれうる）
+        detail = _error_message(response)
+        raise OllamaError(f"Ollama がエラーを返しました（HTTP {response.status_code}）: {detail}")
+
+    vectors = response.json().get("embeddings")
+    if not isinstance(vectors, list) or len(vectors) != len(texts):
+        count = len(vectors) if isinstance(vectors, list) else 0
+        raise OllamaError(
+            f"Ollama が返したベクトルの数が合いません（渡した {len(texts)} 件、返った {count} 件）"
+        )
+    return [[float(value) for value in vector] for vector in vectors]
 
 
 def _error_message(response: httpx.Response) -> str:

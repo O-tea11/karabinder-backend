@@ -51,6 +51,9 @@ dependencies = [
     "pyjwt>=2.15.1",
     "rq>=3.0.1",
     "sqlalchemy>=2.1.9",
+    # PostgreSQL の vector 型を SQLAlchemy の列の型として使う（docs/specs/embeddings.md §3）。
+    # 自身の依存は無い（numpy は、numpy の配列を渡したときにだけ使う）
+    "pgvector>=0.5.1",
 ]
 
 # 任意の依存（extra）。`uv sync --extra ocr` を実行した環境にだけ入る。

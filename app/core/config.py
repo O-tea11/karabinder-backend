@@ -184,6 +184,22 @@ class Settings(BaseSettings):
     # ここが無いと、Ollama が応答しなくなったときにジョブが固まったままになる
     summary_request_timeout_seconds: int = 600
 
+    # ---- ベクトル（埋め込み）。仕様は docs/specs/embeddings.md §2 ----
+    #
+    # 接続先は要約と同じ OLLAMA_URL を使う（EMB-02）。会話の中身を外に出さない理由も同じ。
+    #
+    # 要約のモデルと分けている理由:
+    #   文章を生成するモデル（qwen2.5）と、文章をベクトルにするモデルは別物で、
+    #   1 つのモデルで両方はできない。
+    #
+    # bge-m3 にしている理由（docs/22-embeddings.md §2）:
+    #   日本語を含む多言語向けで、約 1.2 GB と CPU でも動かせる大きさのため。
+    #
+    # 変えるときの注意:
+    #   出力の次元数（app/core/embeddings.py の EMBEDDING_DIMENSIONS）が違うモデルにすると、
+    #   ジョブは保存せずに失敗する（EMB-04）。列の型も変えるマイグレーションが要る
+    embedding_model: str = "bge-m3"
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。
