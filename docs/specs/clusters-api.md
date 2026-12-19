@@ -5,7 +5,7 @@
 | 対象 Issue | #33 課題のグループと所属する名刺を取得できるようにする |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-19 |
-| 関連 | 学習ドキュメント [23-pain-point-clusters.md](../23-pain-point-clusters.md) §6、[clusters.md](./clusters.md)（グループの作り方）、[cards.md](./cards.md)（名刺の形） |
+| 関連 | 学習ドキュメント [24-pain-point-clusters.md](../24-pain-point-clusters.md) §6、[clusters.md](./clusters.md)（グループの作り方）、[cards.md](./cards.md)（名刺の形） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。

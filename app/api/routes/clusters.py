@@ -1,6 +1,6 @@
 """課題のグループの取得（GET /clusters、GET /clusters/{id}/cards）。
 
-仕様は docs/specs/clusters-api.md、理由は docs/23-pain-point-clusters.md §6。
+仕様は docs/specs/clusters-api.md、理由は docs/24-pain-point-clusters.md §6。
 
 読むだけにしている理由:
     グループは、課題のベクトルが保存されるたびにジョブが作り直す（docs/specs/clusters.md CLU-11）。
