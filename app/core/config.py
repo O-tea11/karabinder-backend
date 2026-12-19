@@ -225,7 +225,7 @@ class Settings(BaseSettings):
     search_request_timeout_seconds: int = 30
     # 課題をグループにまとめるときの、グループ同士の近さの下限（docs/specs/clusters.md CLU-05）。
     #
-    # 0.70 にしている理由（本物の bge-m3 で測った。docs/23-pain-point-clusters.md §3）:
+    # 0.70 にしている理由（本物の bge-m3 で測った。docs/24-pain-point-clusters.md §3）:
     #   0.65 では「採用が進まない」と「資金繰りが厳しい」が同じグループに入った。
     #   0.70 なら、採用の話・資金の話がそれぞれ別のグループになり、混ざらなかった。
     #   0.75 では「資金繰りが厳しい」と「銀行の融資が下りない」まで分かれた

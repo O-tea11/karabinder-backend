@@ -1,6 +1,6 @@
 """ユーザーの課題をグループにまとめ直すジョブ（docs/specs/clusters.md §5）。
 
-理由は docs/23-pain-point-clusters.md。
+理由は docs/24-pain-point-clusters.md。
 
 流れ:
     ベクトルのジョブが課題のベクトルを保存する
@@ -46,7 +46,7 @@ from app.workers.queue import JOB_RESULT_TTL_SECONDS, enqueue, fetch_job, get_re
 logger = logging.getLogger(__name__)
 
 # ジョブの時間の上限（CLU-17）。
-# グループ名の生成は、CPU では 1 つに 30 秒〜2 分半かかった（docs/23-pain-point-clusters.md §5）。
+# グループ名の生成は、CPU では 1 つに 30 秒〜2 分半かかった（docs/24-pain-point-clusters.md §5）。
 # グループが 10 を超えると、既定の 10 分では足りない
 CLUSTER_JOB_TIMEOUT_SECONDS = 60 * 60
 
@@ -59,7 +59,7 @@ MAX_NAMING_SAMPLES = 20
 #
 # 上限が無いと、グループの多い人（--all で初めて作る人など）の作り直しが時間の上限（60 分）を超え、
 # 何も保存されないまま終わる。前の名前が無いので次も使い回せず、毎回同じところで止まる。
-# 名前 1 つに最大 2 分半かかった（docs/23-pain-point-clusters.md §5）ので、10 個で 25 分ほど。
+# 名前 1 つに最大 2 分半かかった（docs/24-pain-point-clusters.md §5）ので、10 個で 25 分ほど。
 # グループは大きい順に並んでいるので、人数の多いグループから名前を作る
 MAX_GENERATED_NAMES = 10
 

@@ -1,6 +1,6 @@
 """課題が似ている相手のグループ（pain_point_clusters テーブル）のモデル定義（#32）。
 
-仕様は docs/specs/clusters.md §3、理由は docs/23-pain-point-clusters.md。
+仕様は docs/specs/clusters.md §3、理由は docs/24-pain-point-clusters.md。
 
 このテーブルが表すもの:
     1 人のユーザーの課題のうち、似たものを集めたまとまり 1 つと、その名前

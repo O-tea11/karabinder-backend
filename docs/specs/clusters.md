@@ -5,7 +5,7 @@
 | 対象 Issue | #32 課題が似ている相手をグループにまとめる |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-19 |
-| 関連 | 学習ドキュメント [23-pain-point-clusters.md](../23-pain-point-clusters.md)、[embeddings.md](./embeddings.md)（ベクトル）、[pain-points.md](./pain-points.md)（課題）、[jobs.md](./jobs.md)、#33（グループを返す API） |
+| 関連 | 学習ドキュメント [24-pain-point-clusters.md](../24-pain-point-clusters.md)、[embeddings.md](./embeddings.md)（ベクトル）、[pain-points.md](./pain-points.md)（課題）、[jobs.md](./jobs.md)、#33（グループを返す API） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。

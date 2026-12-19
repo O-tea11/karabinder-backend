@@ -1,6 +1,6 @@
 """課題のベクトルをグループにまとめ、グループに名前を付ける（docs/specs/clusters.md）。
 
-理由は docs/23-pain-point-clusters.md。
+理由は docs/24-pain-point-clusters.md。
 
 FastAPI にも DB にも依存させない:
     「このベクトルの列をグループに分ける」「この課題の列に名前を付ける」だけを行う。
