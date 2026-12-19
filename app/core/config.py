@@ -200,6 +200,18 @@ class Settings(BaseSettings):
     #   ジョブは保存せずに失敗する（EMB-04）。列の型も変えるマイグレーションが要る
     embedding_model: str = "bge-m3"
 
+    # ---- 意味検索（GET /search）。仕様は docs/specs/search.md §3 ----
+    #
+    # 返す名刺の近さ（コサイン類似度）の下限（SRCH-09）。
+    #
+    # 0.55 にしている根拠（bge-m3 での実測。docs/23-semantic-search.md §3）:
+    #   関係のある課題は 0.58〜0.91、関係の無い検索語（「ゴルフが好きな人」）は
+    #   最高でも 0.45 だった。
+    #   0.55 なら、関係の無い検索語で 0 件になり、関係のあるものは残る。
+    #   上げると取りこぼしが増え、下げると何を探しても誰かが出てくる。
+    #   埋め込みモデルを変えたら、値の幅も変わるので測り直す
+    search_min_similarity: float = 0.55
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。

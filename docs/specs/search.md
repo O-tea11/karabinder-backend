@@ -5,7 +5,7 @@
 | 対象 Issue | #31 話した内容で名刺を意味検索できるようにする |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-19 |
-| 関連 | 学習ドキュメント [22-semantic-search.md](../22-semantic-search.md)、[embeddings.md](./embeddings.md)（ベクトルの保存）、[cards.md](./cards.md)、[conversations.md](./conversations.md) |
+| 関連 | 学習ドキュメント [23-semantic-search.md](../23-semantic-search.md)、[embeddings.md](./embeddings.md)（ベクトルの保存）、[cards.md](./cards.md)、[conversations.md](./conversations.md) |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。
@@ -121,4 +121,4 @@
 | 日付 | 内容 |
 |---|---|
 | 2026-12-19 | 初版（#31） |
-| 2026-12-19 | `SRCH-13` を実施（#31）。ダミーの名刺 4 枚と本物の `bge-m3` で、どの検索語でもいちばん上が正しい相手になり、関係の無い検索語（「ゴルフが好きな人」）で 0 件になった。1 回の検索は 350〜613 ms（[22-semantic-search.md](../22-semantic-search.md) §5） |
+| 2026-12-19 | `SRCH-13` を実施（#31）。ダミーの名刺 4 枚と本物の `bge-m3` で、どの検索語でもいちばん上が正しい相手になり、関係の無い検索語（「ゴルフが好きな人」）で 0 件になった。1 回の検索は 350〜613 ms（[23-semantic-search.md](../23-semantic-search.md) §5） |
