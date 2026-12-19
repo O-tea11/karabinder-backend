@@ -43,6 +43,8 @@ from app.core.conversation_audio import (
     conversation_audio_key,
     detect_audio_type,
 )
+from app.core.draft_message import draft_message
+from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
 from app.schemas.conversation import (
@@ -51,6 +53,7 @@ from app.schemas.conversation import (
     ConversationSummaryRead,
     ConversationUpdate,
 )
+from app.schemas.draft_message import DraftMessageCreate, DraftMessageRead
 from app.workers.queue import enqueue
 from app.workers.tasks.transcribe import (
     TRANSCRIBE_TIMEOUT_SECONDS,
@@ -361,3 +364,70 @@ def get_conversation_audio(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.post(
+    "/conversations/{conversation_id}/draft-message",
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "会話記録が無い・他のユーザーのもの、または会話の要約がまだ無い",
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "文面を作れなかった（LLM に接続できない・モデルが無い）",
+        },
+    },
+)
+def create_draft_message(
+    conversation: OwnedConversation,
+    payload: DraftMessageCreate,
+) -> DraftMessageRead:
+    """会話をもとに、お礼メールの件名と本文の下書きを作って返す（#34）。
+
+    保存しない理由（MSG-03）:
+        下書きは利用者が直して使うもので、アプリが持ち続ける意味が薄い。
+        保存しないので、作り直したいときはもう一度呼べばよい。
+
+    ジョブにしない理由（MSG-04）:
+        保存しないため、結果を受け取る先がこのリクエスト以外に無い。
+        文字起こし・要約・推定はジョブにしているが、あれらは結果を DB に保存する。
+
+    def（async def ではない）にしている理由:
+        中で呼ぶ LLM への HTTP は同期の処理で、CPU では 1 分以上かかる。
+        async def にすると、その間イベントループが止まって他のリクエストも待たされる。
+        def にすると FastAPI がスレッドで実行するので、他のリクエストは進む
+        （録音のアップロードと同じ理由）。
+
+    要約が無いときに 404 を返す理由（MSG-07）:
+        録音が無いときの GET /conversations/{id}/audio と揃える。
+        文字起こしと要約が終われば作れるようになるので、
+        利用者には「まだ無い」と伝わる形にする。
+    """
+    if not conversation.summary:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="会話の要約がありません",
+        )
+
+    card = conversation.card
+    try:
+        draft = draft_message(
+            name=card.name,
+            company=card.company,
+            met_at=conversation.met_at,
+            summary=conversation.summary,
+            purpose=payload.purpose,
+        )
+    except OllamaError:
+        # 例外の中身（接続先など）はログにだけ残し、利用者には伝えない
+        logger.exception("文面を作れませんでした: conversation=%s", conversation.id)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="文面を作れませんでした（時間をおいて試してください）",
+        ) from None
+
+    logger.info(
+        "文面を返します: conversation=%s / 目的=%s",
+        conversation.id,
+        payload.purpose.value,
+    )
+    return DraftMessageRead.model_validate(draft)
