@@ -17,15 +17,17 @@ route からは関数として呼び、SQL は必ずこのファイルに置く�
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, func, literal, or_, select, union_all, update
 from sqlalchemy.orm import Session, selectinload, with_expression
 from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.pain_point import PainPoint
 from app.models.tag import CardTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
 
@@ -592,3 +594,123 @@ def update_card_ocr(
     # update() の結果は CursorResult なので rowcount を持つ（mypy には Result として見える）
     updated: int = result.rowcount  # type: ignore[attr-defined]
     return updated > 0
+
+
+@dataclass(frozen=True)
+class CardSearchHit:
+    """意味検索で見つかった名刺と、いちばん近かったもの（docs/specs/search.md SRCH-08）。"""
+
+    card: Card
+    similarity: float
+    kind: str
+    text: str
+    conversation_id: int
+
+
+def search_cards_by_meaning(
+    db: Session,
+    query_vector: list[float],
+    *,
+    owner_id: int,
+    min_similarity: float,
+    limit: int,
+) -> list[CardSearchHit]:
+    """検索語のベクトルに近い要約・課題を持つ名刺を、近い順に返す（docs/specs/search.md）。
+
+    SQL の形:
+        1. 候補: 持ち主の名刺に付いた要約と課題のベクトルを、1 つの表に並べる（UNION ALL）。
+           どちらも (名刺の ID, 近さ, 種類, 文, 会話記録の ID) の形にそろえる。
+        2. 名刺ごとに、近い順に番号を振り（row_number）、1 番だけを残す（SRCH-08）。
+        3. しきい値で絞り、近い順に limit 件（SRCH-09・SRCH-10）。
+        4. 残った名刺を、一覧と同じ読み方（最後に会った日時・タグ）でまとめて読む。
+
+    近さを 1 - (a <=> b) にする理由（SRCH-07）:
+        <=> は pgvector のコサイン「距離」（0 で同じ向き、2 で逆向き）。
+        1 から引くとコサイン類似度になり、「大きいほど近い」で読める。
+
+    近似の索引（HNSW）を使わない理由（SRCH-12、docs/23-semantic-search.md §4）:
+        持ち主で絞った後に比べる件数は、1 人あたり多くても数千。全部比べても速い。
+        HNSW は「全体から近いものを n 件」を先に探してから WHERE で絞るので、
+        他のユーザーの行で枠が埋まると、自分の名刺が結果から漏れることがある。
+
+    問い合わせの回数（T-10）:
+        検索の 1 回と、名刺・タグの読み込み（selectinload の 1 回）で、名刺の枚数によらず決まる。
+    """
+    summary_candidates = (
+        select(
+            Conversation.card_id.label("card_id"),
+            (1 - Conversation.summary_embedding.cosine_distance(query_vector)).label("similarity"),
+            literal("summary").label("kind"),
+            Conversation.summary.label("text"),
+            Conversation.id.label("conversation_id"),
+        )
+        .join(Card, Card.id == Conversation.card_id)
+        .where(Card.owner_id == owner_id, Conversation.summary_embedding.is_not(None))
+    )
+    pain_point_candidates = (
+        select(
+            Conversation.card_id,
+            1 - PainPoint.embedding.cosine_distance(query_vector),
+            literal("pain_point"),
+            PainPoint.text,
+            Conversation.id,
+        )
+        .join(Conversation, Conversation.id == PainPoint.conversation_id)
+        .join(Card, Card.id == Conversation.card_id)
+        .where(Card.owner_id == owner_id, PainPoint.embedding.is_not(None))
+    )
+    candidates = union_all(summary_candidates, pain_point_candidates).subquery()
+
+    # 名刺ごとの順位。同じ近さなら課題を先に（"pain_point" < "summary"）、
+    # それでも同じなら会話記録の ID の小さい方（SRCH-08）。順位を決め切っておかないと、
+    # 同じ検索でも実行のたびに「いちばん近かったもの」が入れ替わりうる
+    ranked = select(
+        candidates,
+        func.row_number()
+        .over(
+            partition_by=candidates.c.card_id,
+            order_by=(
+                candidates.c.similarity.desc(),
+                candidates.c.kind,
+                candidates.c.conversation_id,
+            ),
+        )
+        .label("rank"),
+    ).subquery()
+    best = db.execute(
+        select(
+            ranked.c.card_id,
+            ranked.c.similarity,
+            ranked.c.kind,
+            ranked.c.text,
+            ranked.c.conversation_id,
+        )
+        .where(ranked.c.rank == 1, ranked.c.similarity >= min_similarity)
+        .order_by(ranked.c.similarity.desc(), ranked.c.card_id)
+        .limit(limit)
+    ).all()
+    if not best:
+        return []
+
+    # 名刺は一覧（list_cards）と同じ読み方にする。CardRead の last_met_at・tags を埋めるため
+    cards = {
+        card.id: card
+        for card in db.scalars(
+            select(Card)
+            .options(
+                with_expression(Card.last_met_at, _last_met_at_expression()),
+                selectinload(Card.tag_links),
+            )
+            .where(Card.id.in_([row.card_id for row in best]))
+        )
+    }
+    return [
+        CardSearchHit(
+            card=cards[row.card_id],
+            similarity=float(row.similarity),
+            kind=row.kind,
+            text=row.text,
+            conversation_id=row.conversation_id,
+        )
+        for row in best
+    ]

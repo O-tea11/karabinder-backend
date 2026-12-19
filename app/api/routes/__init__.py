@@ -28,7 +28,18 @@ URL の変更が 1 箇所で済む。tags は /docs 上でエンドポイント�
 
 from fastapi import APIRouter
 
-from app.api.routes import auth, cards, conversations, exports, health, jobs, notes, tags, users
+from app.api.routes import (
+    auth,
+    cards,
+    conversations,
+    exports,
+    health,
+    jobs,
+    notes,
+    search,
+    tags,
+    users,
+)
 
 # アプリ全体のルーター。各ファイルのルーターをここに集約する。
 api_router = APIRouter()
@@ -41,3 +52,4 @@ api_router.include_router(conversations.router)
 api_router.include_router(notes.router)
 api_router.include_router(exports.router)
 api_router.include_router(tags.router)
+api_router.include_router(search.router)

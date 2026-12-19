@@ -94,7 +94,9 @@ def chat(
     return content
 
 
-def embed(texts: list[str], settings: Settings) -> list[list[float]]:
+def embed(
+    texts: list[str], settings: Settings, *, timeout_seconds: float | None = None
+) -> list[list[float]]:
     """Ollama で文章をベクトル（埋め込み）にする（docs/specs/embeddings.md EMB-01・EMB-02）。
 
     複数の文章を 1 回で渡す理由:
@@ -107,11 +109,18 @@ def embed(texts: list[str], settings: Settings) -> list[list[float]]:
         数が足りないまま対応させると、課題に別の課題のベクトルが入ってしまう。
 
     chat と同じく、失敗はすべて OllamaError にする（呼ぶ側が httpx を知らずに済むように）。
+
+    timeout_seconds を呼ぶ側から渡せる理由:
+        ジョブ（ベクトルの作成）は長く待ってよいが、利用者が待っている検索（GET /search）は
+        短く切り上げたい。省略すればジョブ向けの上限（summary_request_timeout_seconds）を使う。
     """
     payload = {"model": settings.embedding_model, "input": texts}
     url = f"{settings.ollama_url.rstrip('/')}/api/embed"
+    timeout = (
+        settings.summary_request_timeout_seconds if timeout_seconds is None else timeout_seconds
+    )
     try:
-        response = httpx.post(url, json=payload, timeout=settings.summary_request_timeout_seconds)
+        response = httpx.post(url, json=payload, timeout=timeout)
     except httpx.HTTPError as exc:
         raise OllamaError(
             f"Ollama に接続できません（{settings.ollama_url}）: {type(exc).__name__}"
