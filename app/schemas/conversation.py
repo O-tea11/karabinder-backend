@@ -30,6 +30,8 @@ from pydantic import (
     field_validator,
 )
 
+from app.schemas.tag import TagRead
+
 
 class ConversationBase(BaseModel):
     """追加と出力で共通する項目。
@@ -153,6 +155,21 @@ class ConversationSummaryRead(BaseModel):
             "課題が話されていない・まだ抜き出していない場合は空の配列"
         ),
         examples=[["在庫管理が手作業", "採用が進まない"]],
+    )
+    # この会話に付いたタグ（#71。docs/specs/conversation-tags.md CTAG-15）。名前の順。
+    #
+    # 名刺のタグと別に持つ理由:
+    #   名刺のタグは「その人をどう分類するか」、会話のタグは「その日に何を話したか」。
+    #   混ぜると、一覧でどちらのタグか分からなくなる（CTAG-03）。
+    #
+    # source を含めない理由:
+    #   会話に付くのは利用者が確定したタグだけで、自動で付くものが無い（CTAG-07）。
+    #   名刺のタグ（CardTagRead）は #29 の自動タグがあるので source を返す。
+    #
+    # 既定値を付けない理由は pain_points と同じ（required のままにする）
+    tags: list[TagRead] = Field(
+        description="この会話に付いたタグ（名前の順）。無ければ空の配列",
+        examples=[["二重入力", "在庫管理"]],
     )
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")

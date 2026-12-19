@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Response, status
 
-from app.api.deps import CurrentUser, OwnedCard
+from app.api.deps import CurrentUser, OwnedCard, OwnedConversation
 from app.crud import tag as crud_tag
 from app.db.session import DbSession
 from app.models.tag import Tag
@@ -27,6 +27,12 @@ router = APIRouter(tags=["tags"])
 
 _CARD_NOT_FOUND: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {"description": "名刺が存在しない、または他のユーザーの名刺"},
+}
+
+_CONVERSATION_NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {
+        "description": "会話記録が存在しない、または他のユーザーの会話記録",
+    },
 }
 
 
@@ -152,3 +158,52 @@ def rename_tag(tag_id: int, payload: TagUpdate, user: CurrentUser, db: DbSession
 def delete_tag(tag_id: int, user: CurrentUser, db: DbSession) -> None:
     """タグを削除する。付いていたすべての名刺から外れ、名刺は残る（TAG-39〜TAG-41）。"""
     crud_tag.delete_tag(db, _get_owned_tag(db, tag_id, user.id))
+
+
+@router.post(
+    "/conversations/{conversation_id}/tags",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_200_OK: {"model": TagRead, "description": "もう付いていた（何も変わらない）"},
+        **_CONVERSATION_NOT_FOUND,
+    },
+)
+def attach_conversation_tag(
+    conversation: OwnedConversation, payload: TagAttach, db: DbSession, response: Response
+) -> TagRead:
+    """会話にタグを付ける。その名前のタグが無ければ作る（CTAG-08〜CTAG-11）。
+
+    名刺のタグ（POST /cards/{card_id}/tags）と同じ形にしている理由:
+        フロントから見て、付ける相手が違うだけで操作は同じ。
+        入力（名前）も、201 と 200 の使い分けも揃えておくと、
+        画面の実装を 1 つにできる。
+
+    名刺のタグとは別に保存される（CTAG-03）:
+        同じ名前のタグを名刺にも会話にも付けられるが、別のつながりとして記録される。
+        会話のタグを外しても、名刺のタグは残る。
+    """
+    tag, attached = crud_tag.attach_conversation_tag(db, conversation, payload.name)
+    if not attached:
+        response.status_code = status.HTTP_200_OK
+    return TagRead.model_validate(tag)
+
+
+@router.delete(
+    "/conversations/{conversation_id}/tags/{tag_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": (
+                "会話記録が存在しない・他のユーザーの会話記録、またはタグがその会話に付いていない"
+            ),
+        },
+    },
+)
+def detach_conversation_tag(conversation: OwnedConversation, tag_id: int, db: DbSession) -> None:
+    """会話からタグを外す。タグそのものは消さない（CTAG-12・CTAG-13）。
+
+    会話の確認（OwnedConversation）がタグの確認より先に行われるので、
+    他のユーザーの会話記録なら、タグが何であっても会話の 404 になる（CTAG-14）。
+    """
+    if not crud_tag.detach_conversation_tag(db, conversation, tag_id):
+        raise _tag_not_found(tag_id)
