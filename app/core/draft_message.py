@@ -72,8 +72,22 @@ _DEFAULT_SUBJECTS = {
 # 手紙の書式の語（MSG-20）。メールでは使わないので、出力に混ざったら落とす。
 #
 # プロンプトで「使わない」と指示しても守られなかったため、出力でも落とす
-# （docs/21-draft-message.md §6）
-_LETTER_WORDS = ("拝啓", "敬具", "草々", "かしこ", "謹啓", "敬白")
+# （docs/21-draft-message.md §6）。
+#
+# 頭語と結語で扱いを分ける理由:
+#   結語（敬具）は 1 行で置かれるので、その行を落とせばよい。
+#   頭語（拝啓）は「拝啓 時下ますますご清栄の…」と時候の挨拶に続くことが多く、
+#   語だけ消すと手紙そのままの一文が残る。頭語で始まる行は、行ごと落とす。
+_LETTER_OPENINGS = ("拝啓", "謹啓")
+_LETTER_CLOSINGS = ("敬具", "草々", "かしこ", "敬白")
+
+# 宛名らしい行を探す範囲（行数）。
+#
+# 先頭の 1 行だけを見ない理由（セルフレビューで見つけた）:
+#   モデルが「拝啓 …」を先頭に置くと、宛名はその下の行になる。
+#   1 行目だけを見て諦めると、宛名を足したうえにモデルの宛名が残り、
+#   宛名が 2 つ並ぶ文面になる。
+_SALUTATION_SEARCH_LINES = 3
 
 _SYSTEM_PROMPT = (
     "あなたは営業担当者の文面を整えるアシスタントです。日本語のビジネスメールを書きます。"
@@ -218,6 +232,7 @@ def ensure_salutation(body: str, *, name: str, company: str | None) -> str:
     """
     salutation = f"{company} {name}様" if company else f"{name}様"
     lines = body.splitlines()
+    seen = 0
     for index, line in enumerate(lines):
         stripped = line.strip()
         if not stripped:
@@ -225,11 +240,13 @@ def ensure_salutation(body: str, *, name: str, company: str | None) -> str:
         if stripped.endswith("様") and _looks_like_name(stripped, name):
             lines[index] = salutation
             return "\n".join(lines)
-        break
+        seen += 1
+        if seen >= _SALUTATION_SEARCH_LINES:
+            break
     return salutation + "\n\n" + body.lstrip("\n")
 
 
-def _looks_like_name(line: str, name: str) -> str | bool:
+def _looks_like_name(line: str, name: str) -> bool:
     """その行が、この相手への宛名らしいか。
 
     氏名をそのまま含む場合と、姓だけを書いている場合（「山田様」）の両方を見る。
@@ -242,12 +259,19 @@ def _looks_like_name(line: str, name: str) -> str | bool:
 
 
 def _strip_letter_words(body: str) -> str:
-    """手紙の書式の語（拝啓・敬具など）だけの行を落とす（MSG-20）。
+    """手紙の書式の行を落とす（MSG-20）。
 
-    行ごと落とす理由:
-        「敬具」は本文の最後に 1 行で置かれる。語だけを消すと空行が残る。
+    結語（敬具など）はその語だけの行、頭語（拝啓など）は
+    時候の挨拶を含む行ごと落とす（上の定数のコメントを参照）。
     """
-    kept = [line for line in body.splitlines() if line.strip() not in _LETTER_WORDS]
+    kept = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped in _LETTER_CLOSINGS:
+            continue
+        if stripped.startswith(_LETTER_OPENINGS):
+            continue
+        kept.append(line)
     return "\n".join(kept).strip()
 
 

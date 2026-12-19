@@ -138,6 +138,43 @@ def test_parse_draft_adds_a_salutation_when_missing() -> None:
     assert draft.body.startswith("株式会社テスト 山田太郎様\n\n先日は")
 
 
+def test_parse_draft_does_not_leave_two_salutations() -> None:
+    """宛名が 2 つ並ばないこと（MSG-19、T-16）。
+
+    なぜ要るか（セルフレビューで見つけた）:
+        モデルが「拝啓 時下ますます…」を先頭に置くと、宛名はその下の行になる。
+        先頭の 1 行だけを見て諦める実装だったため、宛名を足したうえに
+        モデルの「山田様」が残り、宛名が 2 つ並ぶ文面になっていた。
+    """
+    output = (
+        "件名: ご挨拶\n本文:\n"
+        "拝啓 時下ますますご清栄のこととお慶び申し上げます。\n\n"
+        "山田様\n\nよろしくお願いいたします。\n敬具"
+    )
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company="株式会社テスト")
+
+    assert draft.body.count("様") == 1, f"宛名が 2 つある: {draft.body!r}"
+    assert draft.body.startswith("株式会社テスト 山田太郎様")
+
+
+def test_parse_draft_removes_a_letter_opening_with_its_greeting() -> None:
+    """頭語（拝啓）は、続く時候の挨拶ごと落とすこと（MSG-20、T-17）。
+
+    語だけ消すと「時下ますますご清栄の…」という手紙そのままの一文が残る。
+    """
+    output = (
+        "件名: ご挨拶\n本文:\n"
+        "拝啓 時下ますますご清栄のこととお慶び申し上げます。\n\n"
+        "山田様\n\n失礼いたします。"
+    )
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company="株式会社テスト")
+
+    assert "拝啓" not in draft.body
+    assert "時下" not in draft.body
+
+
 def test_parse_draft_uses_the_name_only_without_a_company() -> None:
     """会社名が分からない名刺では、氏名だけの宛名にすること（MSG-19）。"""
     output = "件名: ご挨拶\n本文:\n山田様\n\n先日はありがとうございました。"
