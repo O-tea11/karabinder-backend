@@ -55,6 +55,14 @@ CLUSTER_JOB_TIMEOUT_SECONDS = 60 * 60
 # 全部渡すと、読む量が増えて遅くなり、文脈の長さ（num_ctx）にも収まらなくなる
 MAX_NAMING_SAMPLES = 20
 
+# 1 回の作り直しで、モデルに作らせる名前の数の上限（CLU-20）。超えた分は真ん中の課題の文にする。
+#
+# 上限が無いと、グループの多い人（--all で初めて作る人など）の作り直しが時間の上限（60 分）を超え、
+# 何も保存されないまま終わる。前の名前が無いので次も使い回せず、毎回同じところで止まる。
+# 名前 1 つに最大 2 分半かかった（docs/23-pain-point-clusters.md §5）ので、10 個で 25 分ほど。
+# グループは大きい順に並んでいるので、人数の多いグループから名前を作る
+MAX_GENERATED_NAMES = 10
+
 # 待っている作り直しのジョブ ID を覚えておく Redis のキー（CLU-12）
 _PENDING_KEY = "karabinder:clusters:pending:{user_id}"
 
@@ -115,15 +123,18 @@ def cluster_pain_points(user_id: int) -> str:
     # 名前は保存の前に全部決める（途中で Ollama が止まったら、何も書かずに失敗させる）
     named: list[tuple[str, list[int]]] = []
     reused: set[int] = set()
+    generated = 0
     for group in groups:
         name = _reusable_name(
             [rows[index].cluster_id for index in group], old_names, already_used=reused
         )
         if name is None:
             order = [group[position] for position in central_order([vectors[i] for i in group])]
-            # 同じ文の課題（別の相手から同じ困りごとを聞いた）は 1 回だけ渡す
-            samples = list(dict.fromkeys(rows[index].text for index in order))
-            name = name_cluster(samples[:MAX_NAMING_SAMPLES], settings=settings)
+            if generated < MAX_GENERATED_NAMES:
+                # 同じ文の課題（別の相手から同じ困りごとを聞いた）は 1 回だけ渡す
+                samples = list(dict.fromkeys(rows[index].text for index in order))
+                name = name_cluster(samples[:MAX_NAMING_SAMPLES], settings=settings)
+                generated += 1
             # 使える名前が出なければ、真ん中の課題の文を名前にする（CLU-10）
             name = name or rows[order[0]].text[:MAX_CLUSTER_NAME_CHARS]
         named.append((name, [rows[index].id for index in group]))
@@ -142,10 +153,27 @@ def cluster_pain_points(user_id: int) -> str:
             logger.warning("グループ分けの間にユーザーが削除されました: id=%s", user_id)
             return "ユーザーが削除されました"
 
+        # 読んだあとに、ほかの作り直しがグループを保存していたら、書き込まずに終える（CLU-13）。
+        #
+        # worker が 2 つ以上あると、名前を作っている間に、あとから積まれた作り直しが
+        # 別の worker で先に終わることがある。あとから積まれた方は、こちらより新しい課題を読んでいる
+        # （こちらが動き出したあとに積まれたもの。CLU-12）。上書きすると、その課題が抜け落ちる。
+        # グループの行は作り直すたびに全部入れ替わるので、ID の集まりが変わったかで見分けられる
+        current_ids = set(
+            db.scalars(
+                select(PainPointCluster.id).where(PainPointCluster.owner_id == user_id)
+            ).all()
+        )
+        if current_ids != set(old_names):
+            logger.info("ほかの作り直しが先に保存したため、保存しません: user_id=%s", user_id)
+            return "ほかの作り直しが先に保存したため、保存しませんでした"
+
         # 書き換える課題の行を、id の順にロックしてから読み直す。
         # 新しいグループに入れる課題に加えて、前のグループに入っていた課題も含める
         # （前のグループを消すと、DB がそれらの cluster_id を NULL に書き換えるため）。
-        # 順番をそろえてロックするのは、ほかのジョブとロックを待ち合って止まらないようにするため
+        # id の順にロックするのは、待ち合いを起こしにくくするため。ただし課題の抽出や名刺の削除は
+        # 別の順で行を消すので、まれにデッドロックになりうる。そのときは PostgreSQL が片方を
+        # 失敗させ、このジョブが失敗しても、次に課題のベクトルが保存されたときに作り直される
         member_ids = [pain_point_id for _, ids in named for pain_point_id in ids]
         alive = dict(
             db.execute(
@@ -264,31 +292,38 @@ def enqueue_all(db: Session, *, settings: Settings | None = None) -> int:
     return count
 
 
-if __name__ == "__main__":
-    # import をここに書く理由は app/workers/tasks/ping.py と同じ
-    from app.workers.tasks.clusters import enqueue_all as importable_enqueue_all
-    from app.workers.tasks.clusters import (
-        enqueue_cluster_rebuild as importable_enqueue_rebuild,
-    )
+_USAGE = (
+    "使い方:\n"
+    "  uv run python -m app.workers.tasks.clusters <ユーザーID>\n"
+    "  uv run python -m app.workers.tasks.clusters --all"
+)
 
-    usage = (
-        "使い方:\n"
-        "  uv run python -m app.workers.tasks.clusters <ユーザーID>\n"
-        "  uv run python -m app.workers.tasks.clusters --all"
-    )
+
+def main(argv: list[str], *, settings: Settings | None = None) -> str:
+    """コマンドの本体（CLU-18）。表示する文を返す。引数が違えば使い方を出して終わる。
+
+    関数に分けている理由:
+        `python -m` で動かすと、このファイルは __main__ という名前で読み込まれる。
+        引数の読み分けを __main__ の中に書くとテストから呼べないので、ここに置く。
+    """
     try:
-        if sys.argv[1:] == ["--all"]:
+        if argv == ["--all"]:
             with SessionLocal() as session:
-                total = importable_enqueue_all(session)
-            print(f"{total} 件のジョブを積みました")
-        elif len(sys.argv) == 2 and sys.argv[1].isdigit():
-            queued = importable_enqueue_rebuild(int(sys.argv[1]))
-            print(
-                "待っているジョブがあるので積みませんでした"
-                if queued is None
-                else f"ジョブを積みました: {queued.id}"
-            )
-        else:
-            sys.exit(usage)
+                total = enqueue_all(session, settings=settings)
+            return f"{total} 件のジョブを積みました"
+        if len(argv) == 1 and argv[0].isdigit():
+            queued = enqueue_cluster_rebuild(int(argv[0]), settings=settings)
+            if queued is None:
+                return "待っているジョブがあるので積みませんでした"
+            return f"ジョブを積みました: {queued.id}"
     except RedisError as error:
         sys.exit(f"Redis に接続できません: {error}")
+    sys.exit(_USAGE)
+
+
+if __name__ == "__main__":
+    # import をここに書く理由は app/workers/tasks/ping.py と同じ
+    # （__main__ の関数を積むと、worker が import できない名前で保存される）
+    from app.workers.tasks.clusters import main as importable_main
+
+    print(importable_main(sys.argv[1:]))

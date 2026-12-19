@@ -43,6 +43,22 @@ def test_uses_average_linkage_not_single_linkage() -> None:
     assert cluster_by_average_linkage(vectors, min_similarity=0.7) == [[0, 1], [2]]
 
 
+def test_ties_are_broken_the_same_way_every_time() -> None:
+    """同じ近さの組が複数あるときも、毎回同じ組からまとめること（CLU-07、T-02）。
+
+    0°・30°・60° では、0°–30° と 30°–60° がどちらも cos30° ≈ 0.87 で並ぶ。
+    表を左上から読んで最初の組（0°–30°）をまとめ、{0°, 30°} と 60° の近さは
+    (0.5 + 0.87) / 2 ≈ 0.68 で 0.7 に届かないので、60° は 1 件のまま残る。
+    """
+    vectors = [_at(0), _at(30), _at(60)]
+
+    results = {
+        tuple(map(tuple, cluster_by_average_linkage(vectors, min_similarity=0.7))) for _ in range(5)
+    }
+
+    assert results == {((0, 1), (2,))}
+
+
 def test_everything_alone_when_threshold_is_high() -> None:
     vectors = [_at(0), _at(10), _at(20)]
 

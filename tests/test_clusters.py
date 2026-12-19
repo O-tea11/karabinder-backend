@@ -259,6 +259,64 @@ def test_job_rebuilds_and_reuses_names(
     assert len(count) == 2
 
 
+def test_job_reuses_an_old_name_only_once_when_a_group_splits(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    db_session: Session,
+    worker_session: None,
+    fake_namer: FakeNamer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """前のグループが 2 つに分かれたら、名前を使い回すのは片方だけにすること（CLU-08）。"""
+    for text, degrees in [("在庫1", 0), ("在庫2", 10), ("採用1", 90), ("採用2", 100)]:
+        _card_with_pain_point(auth_client, db_session, text, degrees)
+    # しきい値を下げて、4 件を 1 つのグループにする（cos(100°) は負なので、ほぼ 0 まで下げる）
+    loose = clusters_task.get_settings().model_copy(update={"cluster_min_similarity": -1.0})
+    monkeypatch.setattr(clusters_task, "get_settings", lambda: loose)
+    clusters_task.cluster_pain_points(logged_in_user.id)
+    assert list(_clusters(db_session, logged_in_user.id)) == ["グループ1"]
+
+    strict = loose.model_copy(update={"cluster_min_similarity": 0.7})
+    monkeypatch.setattr(clusters_task, "get_settings", lambda: strict)
+    clusters_task.cluster_pain_points(logged_in_user.id)
+
+    assert _clusters(db_session, logged_in_user.id) == {
+        "グループ1": {"在庫1", "在庫2"},
+        "グループ2": {"採用1", "採用2"},
+    }
+    assert len(fake_namer.calls) == 2
+
+
+def test_job_limits_generated_names_per_run(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    db_session: Session,
+    worker_session: None,
+    fake_namer: FakeNamer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """1 回の作り直しでモデルに作らせる名前は上限まで、残りは真ん中の課題の文にすること（CLU-20）。
+
+    上限が無いと、グループの多い人の最初の作り直しが時間の上限（60 分）を超え、
+    何も保存されないまま毎回やり直しになる（前の名前が無いので使い回せない）。
+    """
+    monkeypatch.setattr(clusters_task, "MAX_GENERATED_NAMES", 2)
+    # 0°・40°・80° の 3 方向に 2 枚ずつ。しきい値を 0.95 にして、方向ごとにだけまとめる
+    # （同じ方向の 2 枚は cos1° ≈ 0.9998、隣の方向とは cos40° ≈ 0.77）
+    strict = clusters_task.get_settings().model_copy(update={"cluster_min_similarity": 0.95})
+    monkeypatch.setattr(clusters_task, "get_settings", lambda: strict)
+    for degrees in (0, 40, 80):
+        _card_with_pain_point(auth_client, db_session, f"{degrees}度の課題A", degrees)
+        _card_with_pain_point(auth_client, db_session, f"{degrees}度の課題B", degrees + 1)
+
+    result = clusters_task.cluster_pain_points(logged_in_user.id)
+
+    assert len(fake_namer.calls) == 2
+    names = set(_clusters(db_session, logged_in_user.id))
+    assert names == {"グループ1", "グループ2", "80度の課題A"}
+    assert result == "グループ 3 件・課題 6 件"
+
+
 def test_job_uses_the_central_pain_point_when_no_name(
     auth_client: TestClient,
     logged_in_user: LoggedInUser,
@@ -349,6 +407,36 @@ def test_job_drops_a_group_left_with_one_card(
 
     assert clusters_task.cluster_pain_points(logged_in_user.id) == "グループ 0 件・課題 0 件"
     assert _clusters(db_session, logged_in_user.id) == {}
+
+
+def test_job_does_not_overwrite_a_newer_rebuild(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    db_session: Session,
+    worker_session: None,
+    fake_namer: FakeNamer,
+) -> None:
+    """名前を作っている間に、ほかの作り直しが先に保存したら、書き込まずに終えること（CLU-13）。
+
+    worker が 2 つあると、先に始まった作り直し（古いデータを読んだもの）が、
+    あとから始まった作り直し（新しいデータを読んだもの）の結果を上書きしうる。
+    """
+    _card_with_pain_point(auth_client, db_session, "在庫管理が手作業", 0)
+    _card_with_pain_point(auth_client, db_session, "棚卸しが大変", 10)
+
+    def newer_rebuild_finishes() -> None:
+        db_session.add(PainPointCluster(owner_id=logged_in_user.id, name="新しい作り直し"))
+        db_session.commit()
+
+    fake_namer.before_return = newer_rebuild_finishes
+
+    result = clusters_task.cluster_pain_points(logged_in_user.id)
+
+    assert result == "ほかの作り直しが先に保存したため、保存しませんでした"
+    names = db_session.scalars(
+        select(PainPointCluster.name).where(PainPointCluster.owner_id == logged_in_user.id)
+    ).all()
+    assert names == ["新しい作り直し"]
 
 
 def test_job_does_nothing_for_missing_user(worker_session: None, fake_namer: FakeNamer) -> None:
@@ -519,3 +607,36 @@ def test_enqueue_all_enqueues_one_job_per_user(
 
     assert count == 1
     assert [job.args for job in _cluster_jobs(job_settings)] == [(logged_in_user.id,)]
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["{user}"], "ジョブを積みました"),
+        (["--all"], "1 件のジョブを積みました"),
+    ],
+)
+def test_command_enqueues_jobs(
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    db_session: Session,
+    job_settings: Settings,
+    worker_session: None,
+    argv: list[str],
+    expected: str,
+) -> None:
+    """コマンドが、1 人分・全員分のジョブを積むこと（CLU-18、T-15）。"""
+    _card_with_pain_point(auth_client, db_session, "在庫管理が手作業", 0)
+
+    message = clusters_task.main(
+        [arg.format(user=logged_in_user.id) for arg in argv], settings=job_settings
+    )
+
+    assert message.startswith(expected)
+    assert [job.args for job in _cluster_jobs(job_settings)] == [(logged_in_user.id,)]
+
+
+@pytest.mark.parametrize("argv", [[], ["abc"], ["1", "2"], ["--missing"]])
+def test_command_rejects_wrong_arguments(argv: list[str], job_settings: Settings) -> None:
+    with pytest.raises(SystemExit, match="使い方"):
+        clusters_task.main(argv, settings=job_settings)
