@@ -11,6 +11,8 @@
 | notes.py | メモ (/cards/{id}/notes と /notes/{id}) |
 | exports.py | 書き出し (/exports/cards.csv) |
 | tags.py | タグ (/tags と /cards/{id}/tags) |
+| search.py | 意味検索 (/search) |
+| clusters.py | 課題のグループ (/clusters) |
 
 各ファイルで APIRouter を作り、このファイルの api_router にまとめて登録する。
 
@@ -31,6 +33,7 @@ from fastapi import APIRouter
 from app.api.routes import (
     auth,
     cards,
+    clusters,
     conversations,
     exports,
     health,
@@ -53,3 +56,4 @@ api_router.include_router(notes.router)
 api_router.include_router(exports.router)
 api_router.include_router(tags.router)
 api_router.include_router(search.router)
+api_router.include_router(clusters.router)
