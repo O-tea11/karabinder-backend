@@ -34,7 +34,12 @@ def has_summary_text(summary: str | None) -> bool:
     return summary is not None and bool(summary.strip())
 
 
-def embed_texts(texts: list[str], *, settings: Settings | None = None) -> list[list[float]]:
+def embed_texts(
+    texts: list[str],
+    *,
+    settings: Settings | None = None,
+    timeout_seconds: float | None = None,
+) -> list[list[float]]:
     """文章の列を、同じ順番のベクトルの列にする。
 
     次元数を確かめる理由（EMB-04）:
@@ -48,7 +53,7 @@ def embed_texts(texts: list[str], *, settings: Settings | None = None) -> list[l
     """
     settings = settings or get_settings()
     logger.info("ベクトルにします: model=%s / %d 件", settings.embedding_model, len(texts))
-    vectors = ollama.embed(texts, settings)
+    vectors = ollama.embed(texts, settings, timeout_seconds=timeout_seconds)
     for vector in vectors:
         if len(vector) != EMBEDDING_DIMENSIONS:
             raise ollama.OllamaError(

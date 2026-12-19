@@ -71,7 +71,10 @@ def search_cards(
         「時間をおいて送り直す」ことを伝える。
     """
     try:
-        [query_vector] = embed_texts([q], settings=settings)
+        # 時間の上限はジョブより短くする（SRCH-14。理由は app/core/config.py）
+        [query_vector] = embed_texts(
+            [q], settings=settings, timeout_seconds=settings.search_request_timeout_seconds
+        )
     except OllamaError:
         logger.exception("検索語をベクトルにできませんでした: %d 文字", len(q))
         raise HTTPException(

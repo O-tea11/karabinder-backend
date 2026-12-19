@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -22,6 +23,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from app.api.routes import search as search_route
+from app.core import embeddings as embeddings_core
+from app.core import ollama
 from app.core.config import Settings, get_settings
 from app.core.embeddings import EMBEDDING_DIMENSIONS
 from app.core.ollama import OllamaError
@@ -49,7 +52,12 @@ def fake_query_embedding(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     """検索語の変換を差し替える。渡された検索語を記録する。"""
     received: list[list[str]] = []
 
-    def embed(texts: list[str], *, settings: Settings | None = None) -> list[list[float]]:
+    def embed(
+        texts: list[str],
+        *,
+        settings: Settings | None = None,
+        timeout_seconds: float | None = None,
+    ) -> list[list[float]]:
         received.append(list(texts))
         return [QUERY_VECTOR for _ in texts]
 
@@ -141,7 +149,8 @@ def test_search_returns_cards_in_order_of_similarity(
     _set_summary_vector(db_session, far_conversation, 0.6)
     _set_summary_vector(db_session, near_conversation, 0.9)
 
-    results = _search(auth_client)
+    # 前後に全角・半角の空白を付けて送る（変換に回す前に除くことを確かめるため）
+    results = _search(auth_client, q=f"\u3000{QUERY} ")
 
     assert [r["card"]["name"] for r in results] == ["近い人", "遠い人"]
     assert results[0]["similarity"] == pytest.approx(0.9, abs=1e-4)
@@ -225,6 +234,8 @@ def test_search_ignores_other_users_cards(
     theirs = _create_card(client, "他人の名刺", headers=other.headers)
     their_conversation = _create_conversation(client, theirs, summary="- b", headers=other.headers)
     _set_summary_vector(db_session, their_conversation, 0.99)
+    # 課題の側も、要約とは別の結合（課題 → 会話記録 → 名刺）で絞っているので、別に確かめる
+    _add_pain_point(db_session, their_conversation, "他人の課題", 0.99)
 
     results = client.get(
         "/search",
@@ -289,7 +300,7 @@ def test_search_reports_an_unreachable_ollama(
     「時間をおいて送り直す」ことを伝える。
     """
 
-    def unreachable(texts: list[str], *, settings: Settings | None = None) -> list[list[float]]:
+    def unreachable(texts: list[str], **kwargs: Any) -> list[list[float]]:
         raise OllamaError("Ollama に接続できません")
 
     monkeypatch.setattr(search_route, "embed_texts", unreachable)
@@ -339,3 +350,42 @@ def test_search_does_not_return_vectors(auth_client: TestClient, db_session: Ses
 
     assert response.status_code == 200, response.text
     assert "embedding" not in response.text
+
+
+def test_search_uses_a_short_timeout_for_ollama(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """検索語の変換には、ジョブより短い時間の上限を使うこと（SRCH-14）。
+
+    ジョブ向けの上限（600 秒）のままだと、Ollama が要約の生成で塞がっているときに、
+    検索のリクエストが DB の接続を抱えたまま 10 分待つ。同時に何件か来ると接続が尽き、
+    検索と関係の無い API まで止まる。
+    """
+    monkeypatch.setattr(search_route, "embed_texts", embeddings_core.embed_texts)
+    seen: list[object] = []
+
+    def fake_post(url: str, **kwargs: Any) -> httpx.Response:
+        seen.append(kwargs.get("timeout"))
+        return httpx.Response(
+            200,
+            json={"embeddings": [QUERY_VECTOR]},
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(ollama.httpx, "post", fake_post)
+
+    response = auth_client.get("/search", params={"q": QUERY})
+
+    assert response.status_code == 200, response.text
+    assert seen == [get_settings().search_request_timeout_seconds]
+    assert (
+        get_settings().search_request_timeout_seconds
+        < get_settings().summary_request_timeout_seconds
+    )
+
+
+def test_search_accepts_200_characters_after_stripping(auth_client: TestClient) -> None:
+    """前後の空白を除いてから長さを確かめること（SRCH-04）。"""
+    response = auth_client.get("/search", params={"q": " " + "あ" * 200 + " "})
+
+    assert response.status_code == 200, response.text

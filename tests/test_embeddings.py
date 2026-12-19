@@ -107,7 +107,9 @@ def test_embed_texts_rejects_wrong_dimensions(monkeypatch: pytest.MonkeyPatch) -
     EMBEDDING_MODEL を次元数の違うモデルに変えたときに、
     列に入らない値や、別の空間のベクトルが混ざるのを防ぐ。
     """
-    monkeypatch.setattr(embeddings_core.ollama, "embed", lambda texts, settings: [[0.1] * 512])
+    monkeypatch.setattr(
+        embeddings_core.ollama, "embed", lambda texts, settings, **kwargs: [[0.1] * 512]
+    )
 
     with pytest.raises(OllamaError, match="次元数"):
         embeddings_core.embed_texts(["在庫管理が手作業"])
@@ -116,7 +118,7 @@ def test_embed_texts_rejects_wrong_dimensions(monkeypatch: pytest.MonkeyPatch) -
 def test_embed_texts_returns_vectors_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
     """渡した順にベクトルを返すこと（呼ぶ側は順番で要約と課題を対応させる）。"""
     vectors = [[0.0] * EMBEDDING_DIMENSIONS, [1.0] * EMBEDDING_DIMENSIONS]
-    monkeypatch.setattr(embeddings_core.ollama, "embed", lambda texts, settings: vectors)
+    monkeypatch.setattr(embeddings_core.ollama, "embed", lambda texts, settings, **kwargs: vectors)
 
     assert embeddings_core.embed_texts(["a", "b"]) == vectors
 
