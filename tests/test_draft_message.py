@@ -156,6 +156,29 @@ def test_prompt_changes_with_the_purpose() -> None:
     assert "次の約束は書かない" in thanks
 
 
+def test_prompt_asks_for_a_mail_style_greeting() -> None:
+    """宛名の形と、手紙の書式を使わない指示が入ること（MSG-19・MSG-20、T-13）。
+
+    なぜ要るか（実機で分かった）:
+        指示しないと宛名が「山田様」だけになり、完了条件の
+        「相手の氏名・会社名が文面に反映される」を満たさなかった。
+        また、メールなのに「敬具」（手紙の結語）が使われていた。
+    """
+    from datetime import datetime
+
+    prompt = draft_core.build_prompt(
+        name="山田太郎",
+        company="株式会社テスト",
+        met_at=datetime.fromisoformat(MET_AT),
+        summary=SUMMARY,
+        purpose=DraftPurpose.THANKS,
+    )
+
+    assert "会社名 + 氏名 + 様" in prompt
+    assert "敬具" in prompt, "使わせない語を指示に挙げていない"
+    assert "メールの文面にする" in prompt
+
+
 def test_prompt_marks_an_unknown_company() -> None:
     """会社名が空のときは「不明」と明示すること（MSG-09）。
 
