@@ -69,6 +69,12 @@ _DEFAULT_SUBJECTS = {
     DraftPurpose.MATERIAL: "資料送付のご案内",
 }
 
+# 手紙の書式の語（MSG-20）。メールでは使わないので、出力に混ざったら落とす。
+#
+# プロンプトで「使わない」と指示しても守られなかったため、出力でも落とす
+# （docs/21-draft-message.md §6）
+_LETTER_WORDS = ("拝啓", "敬具", "草々", "かしこ", "謹啓", "敬白")
+
 _SYSTEM_PROMPT = (
     "あなたは営業担当者の文面を整えるアシスタントです。日本語のビジネスメールを書きます。"
 )
@@ -143,7 +149,13 @@ def build_prompt(
     )
 
 
-def parse_draft(text: str, purpose: DraftPurpose) -> DraftMessage:
+def parse_draft(
+    text: str,
+    purpose: DraftPurpose,
+    *,
+    name: str | None = None,
+    company: str | None = None,
+) -> DraftMessage:
     """モデルの出力から件名と本文を取り出す（MSG-13・MSG-14）。
 
     なぜ関数に分けるか:
@@ -182,7 +194,61 @@ def parse_draft(text: str, purpose: DraftPurpose) -> DraftMessage:
             line for line in cleaned.splitlines() if _label_of(line.rstrip()) != "件名"
         ).strip()
 
+    body = _strip_letter_words(body)
+    if name:
+        body = ensure_salutation(body, name=name, company=company)
+
     return DraftMessage(subject=subject or _DEFAULT_SUBJECTS[purpose], body=body)
+
+
+def ensure_salutation(body: str, *, name: str, company: str | None) -> str:
+    """本文の先頭を「会社名 氏名様」にそろえる（MSG-19）。
+
+    コードで直す理由（実機で分かった）:
+        プロンプトに「宛名は会社名 + 氏名 + 様」と書いても、
+        7B のモデルは「山田様」「山田太郎様」とだけ書くことが多かった。
+        完了条件（相手の氏名・会社名が文面に反映される）に関わるので、
+        モデルの出来に任せず、こちらで整える。
+
+    置き換えか、足すかの判断:
+        先頭の行が宛名らしい（氏名を含み「様」で終わる）なら置き換える。
+        そうでなければ、宛名の行を足す。
+        「らしさ」で見るのは、モデルが「山田様」「山田 太郎 様」など
+        いろいろな書き方をするため。
+    """
+    salutation = f"{company} {name}様" if company else f"{name}様"
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.endswith("様") and _looks_like_name(stripped, name):
+            lines[index] = salutation
+            return "\n".join(lines)
+        break
+    return salutation + "\n\n" + body.lstrip("\n")
+
+
+def _looks_like_name(line: str, name: str) -> str | bool:
+    """その行が、この相手への宛名らしいか。
+
+    氏名をそのまま含む場合と、姓だけを書いている場合（「山田様」）の両方を見る。
+    姓は、氏名の空白より前（「山田 太郎」→「山田」）か、先頭の 2 文字とする。
+    """
+    if name in line:
+        return True
+    family = name.split()[0] if " " in name or "　" in name else name[:2]
+    return bool(family) and family in line
+
+
+def _strip_letter_words(body: str) -> str:
+    """手紙の書式の語（拝啓・敬具など）だけの行を落とす（MSG-20）。
+
+    行ごと落とす理由:
+        「敬具」は本文の最後に 1 行で置かれる。語だけを消すと空行が残る。
+    """
+    kept = [line for line in body.splitlines() if line.strip() not in _LETTER_WORDS]
+    return "\n".join(kept).strip()
 
 
 def _strip_decorations(text: str) -> str:
@@ -239,7 +305,7 @@ def draft_message(
         num_predict=_NUM_PREDICT,
         system=_SYSTEM_PROMPT,
     )
-    draft = parse_draft(content, purpose)
+    draft = parse_draft(content, purpose, name=name, company=company)
     logger.info(
         "文面ができました: 件名 %d 文字 / 本文 %d 文字", len(draft.subject), len(draft.body)
     )

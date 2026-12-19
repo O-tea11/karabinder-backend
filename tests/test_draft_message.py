@@ -111,6 +111,56 @@ def test_parse_draft_strips_decorations() -> None:
     assert "```" not in draft.body
 
 
+def test_parse_draft_fixes_the_salutation() -> None:
+    """宛名を「会社名 氏名様」にそろえること（MSG-19、T-14）。
+
+    なぜコードで直すか（実機で分かった）:
+        プロンプトに「宛名は会社名 + 氏名 + 様」と書いても、
+        7B のモデルは「山田様」とだけ書くことが多かった。
+        完了条件（相手の氏名・会社名が文面に反映される）に関わるので、
+        モデルの出来に任せない。
+    """
+    output = "件名: ご挨拶\n本文:\n山田様\n\n先日はありがとうございました。"
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company="株式会社テスト")
+
+    assert draft.body.startswith("株式会社テスト 山田太郎様")
+    # 元の宛名の行は置き換える（2 つ並べない）
+    assert draft.body.count("様") == 1
+
+
+def test_parse_draft_adds_a_salutation_when_missing() -> None:
+    """宛名が無い出力には、宛名を足すこと（MSG-19）。"""
+    output = "件名: ご挨拶\n本文:\n先日はありがとうございました。"
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company="株式会社テスト")
+
+    assert draft.body.startswith("株式会社テスト 山田太郎様\n\n先日は")
+
+
+def test_parse_draft_uses_the_name_only_without_a_company() -> None:
+    """会社名が分からない名刺では、氏名だけの宛名にすること（MSG-19）。"""
+    output = "件名: ご挨拶\n本文:\n山田様\n\n先日はありがとうございました。"
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company=None)
+
+    assert draft.body.startswith("山田太郎様")
+
+
+def test_parse_draft_removes_letter_words() -> None:
+    """手紙の書式の語（敬具など）を落とすこと（MSG-20、T-15）。
+
+    プロンプトで「使わない」と指示しても守られなかったため、出力でも落とす。
+    """
+    output = "件名: ご挨拶\n本文:\n拝啓\n\n山田様\n\nよろしくお願いいたします。\n\n敬具"
+
+    draft = parse_draft(output, DraftPurpose.THANKS, name="山田太郎", company="株式会社テスト")
+
+    assert "敬具" not in draft.body
+    assert "拝啓" not in draft.body
+    assert draft.body.endswith("よろしくお願いいたします。")
+
+
 def test_prompt_contains_the_card_and_the_summary(fake_chat: list[str]) -> None:
     """プロンプトに相手の氏名・会社名・会った日・要約が入ること（MSG-09、T-02）。"""
     from datetime import datetime
