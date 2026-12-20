@@ -192,7 +192,8 @@
 |---|---|
 | `tests/test_conversation_participants.py` | 参加者の取得・一括更新 |
 | `tests/test_card_delete_participants.py` | 名刺の削除と未割当の会話 |
-| `tests/test_conversations_api.py`（既存に追加） | 出力の `participant_card_ids`・`card_id` |
+| `tests/test_participants_concurrency.py` | 別の接続からの更新と照合 |
+| `tests/test_conversation_participants.py`（出力の節） | `participant_card_ids`・互換の `card_id` |
 
 | ID | 確認すること | 要件 |
 |---|---|---|
@@ -219,8 +220,8 @@
 | T-21 | 参加者が 1 人なら `recipient_card_id` を省略できる | PART-40 |
 | T-22 | 未ログインは 401（取得・更新の両方） | PART-19 |
 | T-23 | 他のユーザーの会話は 404（取得・更新の両方） | PART-20 |
-| T-24 | 移行で、既存の会話 1 件につき参加者 1 行と `owner_id` が入り、会話 ID が変わらない | PART-09, PART-10 |
-| T-25 | 同じ会話の参加者を同時に更新すると、片方が 409 になる | PART-28 |
+| T-24 | （手動確認）移行で、既存の会話 1 件につき参加者 1 行と `owner_id` が入り、会話 ID が変わらない。`downgrade` で最小の参加名刺 ID が戻る | PART-09〜PART-11 |
+| T-25 | 別の接続が先に参加者を変えていると、古い集合での更新は 409 になる（読み込み済みの値で照合しない） | PART-28 |
 | T-26 | 自動で推定したタグが参加者全員の名刺に付く | PART-43 |
 
 ---
