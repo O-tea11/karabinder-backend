@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_storage_settings
 from app.api.routes import conversations as conversations_routes
 from app.core.config import Settings
 from app.workers.tasks import transcribe as transcribe_task
@@ -347,3 +348,64 @@ def test_transcription_does_nothing_until_the_recordings_are_complete(
 
     assert result == "録音がそろっていません"
     assert auth_client.get(f"/conversations/{conversation_id}").json()["transcript"] is None
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_a_409_does_not_overwrite_the_stored_audio(
+    auth_client: TestClient, audio_storage: Settings, no_transcription: list[int]
+) -> None:
+    """409 のあとも、先に入っている録音の音声が変わらないこと（T-32・REC-34）。
+
+    保存してから位置を確かめていたときは、409 を返しながら
+    先に入っていた録音の音声を上書きしていた（セルフレビューで気づいた）。
+    保存先のキーは位置ごとに決まる（REC-11）ので、同じ場所に別の音声が書かれる。
+    """
+    conversation_id = _conversation(auth_client, recording_count=2)
+    first = _upload(auth_client, conversation_id, position=1, data=M4A)
+
+    again = _upload(auth_client, conversation_id, position=1, data=MP3)
+
+    assert again.status_code == 409, again.text
+    fetched = auth_client.get(f"/conversations/{conversation_id}/recordings/{first.json()['id']}")
+    assert fetched.content == M4A, "先に入っていた音声が上書きされている"
+    assert fetched.headers["content-type"] == "audio/mp4"
+
+
+def test_too_many_recordings_is_422(auth_client: TestClient) -> None:
+    """recording_count が 21 以上は 422 になること（T-33・REC-12）。
+
+    上限を設ける理由:
+        大きな数を送られると、そろうことが無い会話ができる
+        （文字起こしが永遠に始まらない）。
+    """
+    response = auth_client.post(
+        "/conversations",
+        json={"met_at": MET_AT, "recording_count": 21},
+        headers=_key(),
+    )
+
+    assert response.status_code == 422, response.text
+
+
+def test_a_storage_failure_leaves_the_position_free(
+    auth_client: TestClient, monkeypatch: pytest.MonkeyPatch, no_transcription: list[int]
+) -> None:
+    """保存先に繋がらないときは、押さえた行を残さないこと（T-34・REC-34）。
+
+    残すと「行はあるが音声が無い」録音になり、その位置が埋まったままで
+    送り直せなくなる。
+    """
+    conversation_id = _conversation(auth_client, recording_count=1)
+    unreachable = Settings(  # type: ignore[call-arg]
+        _env_file=None, storage_endpoint_url="http://127.0.0.1:9"
+    )
+    app = auth_client.app
+    assert hasattr(app, "dependency_overrides")
+    app.dependency_overrides[get_storage_settings] = lambda: unreachable
+
+    failed = _upload(auth_client, conversation_id, position=1)
+
+    assert failed.status_code == 503, failed.text
+    assert auth_client.get(f"/conversations/{conversation_id}").json()["recordings"] == []

@@ -689,13 +689,14 @@ def upload_recording(
         )
 
     key = conversation_recording_key(conversation.id, position)
-    try:
-        storage.put_object(key, data, content_type=content_type, settings=storage_settings)
-    except storage.CONNECTION_ERRORS:
-        raise _storage_unavailable() from None
 
+    # 位置を先に押さえてから保存する（セルフレビューで気づいた。REC-34）。
+    #
+    # 逆の順番にすると、埋まっている位置へ別のキーで送られたときに、
+    # 409 を返しながら先に入っていた録音の音声を上書きしてしまう
+    # （保存先のキーは位置ごとに決まるため、同じ場所に別の音声が書かれる）。
     try:
-        recording = crud_recording.create_recording(
+        recording = crud_recording.reserve_recording(
             db,
             conversation,
             position=position,
@@ -703,13 +704,18 @@ def upload_recording(
             content_type=content_type,
         )
     except PositionTakenError as error:
-        # 別のキーで同じ位置に送られた（REC-34）。先に入った録音を上書きしない。
-        # ストレージには今回の音声が書かれてしまうが、キーは位置ごとに決まっているので
-        # 同じ中身で上書きされるだけ（新しい行は作らない）
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"{position} 本目の録音はすでにあります",
         ) from error
+
+    try:
+        storage.put_object(key, data, content_type=content_type, settings=storage_settings)
+    except storage.CONNECTION_ERRORS:
+        # 押さえた行を取り消す。残すと「行はあるが音声が無い」録音になり、
+        # その位置が埋まったままで送り直せなくなる
+        crud_recording.discard_recording(db, recording)
+        raise _storage_unavailable() from None
 
     _enqueue_transcription_if_complete(db, conversation, user=user, queue=queue)
     idempotency.complete(

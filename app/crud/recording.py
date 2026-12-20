@@ -6,6 +6,7 @@
 from collections.abc import Sequence
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.conversation import Conversation
@@ -50,7 +51,7 @@ def get_recording(db: Session, recording_id: int, *, conversation_id: int) -> Re
     return db.scalars(stmt).one_or_none()
 
 
-def create_recording(
+def reserve_recording(
     db: Session,
     conversation: Conversation,
     *,
@@ -58,28 +59,25 @@ def create_recording(
     audio_key: str,
     content_type: str,
 ) -> Recording:
-    """録音 1 本を記録する（REC-30）。
+    """録音 1 本の行を先に作る（REC-30・REC-34）。
 
-    呼ぶ前にストレージへ保存しておく:
-        DB に先に書くと、保存に失敗したときに「あることになっているのに
-        取れない録音」が残る（AUD-10 と同じ順番）。
+    ストレージへ保存する**前**に呼ぶ理由（セルフレビューで気づいた）:
+        保存してから位置を確かめると、埋まっている位置へ別のキーで送られたときに、
+        409 を返しながら先に入っていた録音の音声を上書きしてしまう。
+        保存先のキーは位置ごとに決まる（REC-11）ので、同じ場所に別の音声が書かれる。
+        先に行を作れば、その位置が使えるかどうかが決まってから保存できる。
 
-    すでに埋まっている位置なら PositionTakenError を送出する理由（REC-34）:
-        別の冪等キーで同じ位置に送られた場合は、上書きすると
-        先に入った録音が消える。409 を返して利用者に選ばせる。
-        同じキーの再送は、ここに来る前に #68 の仕組みが初回の結果を返す。
+    「確かめてから入れる」ではなく、一意制約に任せる理由:
+        SELECT で確かめてから INSERT する書き方だと、同じ位置へ同時に送られたときに
+        両方が「空いている」と判断し、片方が一意制約の違反で 500 になる。
+        入れてみて、ぶつかったら PositionTakenError にすれば、
+        同時でも片方だけが通る（タグの TAG-15 と同じ考え方）。
 
-    一意制約に任せず先に確かめる理由:
-        ここで弾ければ、ストレージへの保存をやり直させるだけで済む。
-        一意制約の違反は 500 になりうるので、両方で守る。
+    commit する理由:
+        位置を押さえたことを他のリクエストから見えるようにする。
+        このあとストレージへの保存に失敗したら、呼び出し側が
+        discard_recording で取り消す。
     """
-    taken = db.scalar(
-        select(Recording.id).where(
-            Recording.conversation_id == conversation.id, Recording.position == position
-        )
-    )
-    if taken is not None:
-        raise PositionTakenError
     recording = Recording(
         conversation_id=conversation.id,
         position=position,
@@ -87,9 +85,25 @@ def create_recording(
         content_type=content_type,
     )
     db.add(recording)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise PositionTakenError from error
     db.refresh(recording)
     return recording
+
+
+def discard_recording(db: Session, recording: Recording) -> None:
+    """押さえた行を取り消す（ストレージへの保存に失敗したとき）。
+
+    残したままにしない理由:
+        行だけがあって音声が無い録音になる。取得すると 404 になり、
+        その位置は埋まったままなので送り直しもできない。
+    """
+    db.rollback()
+    db.delete(recording)
+    db.commit()
 
 
 def count_recordings(db: Session, conversation_id: int) -> int:
