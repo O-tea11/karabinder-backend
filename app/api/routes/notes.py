@@ -19,6 +19,7 @@ from fastapi import APIRouter, HTTPException, status
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.deps import CurrentUser, OwnedCard
+from app.api.idempotency import Idempotency
 from app.crud import note as crud_note
 from app.db.session import DbSession
 from app.schemas.note import NoteCreate, NoteRead, NoteUpdate
@@ -50,7 +51,9 @@ def _note_not_found(note_id: int) -> HTTPException:
     status_code=status.HTTP_201_CREATED,
     responses=_CARD_NOT_FOUND,
 )
-def create_note(card: OwnedCard, payload: NoteCreate, db: DbSession) -> NoteRead:
+def create_note(
+    card: OwnedCard, payload: NoteCreate, db: DbSession, idempotency: Idempotency
+) -> NoteRead:
     """名刺にメモを追加する。
 
     card: OwnedCard について:
@@ -59,6 +62,8 @@ def create_note(card: OwnedCard, payload: NoteCreate, db: DbSession) -> NoteRead
         存在しない名刺・他人の名刺のどちらも 404 になる（CARD-47）。
     """
     note = crud_note.create_note(db, payload, card_id=card.id)
+    # 同じ Idempotency-Key で送り直されたら、このメモを返す（#68）
+    idempotency.complete(kind="note", resource_id=note.id, response_status=status.HTTP_201_CREATED)
     return NoteRead.model_validate(note)
 
 

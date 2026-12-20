@@ -38,6 +38,7 @@ from app.api.deps import (
     card_not_found,
     conversation_not_found,
 )
+from app.api.idempotency import Idempotency
 from app.core import storage
 from app.core.conversation_audio import (
     MAX_AUDIO_BYTES,
@@ -109,6 +110,7 @@ def create_conversation(
     card: OwnedCard,
     payload: ConversationCreate,
     db: DbSession,
+    idempotency: Idempotency,
 ) -> ConversationRead:
     """名刺に会話記録を追加する。
 
@@ -125,6 +127,12 @@ def create_conversation(
     # URL の名刺 1 枚を参加者にして作る（PART-38）。
     # 複数人をまとめて指定する作り方（POST /conversations）は #69 で足す
     conversation = crud_conversation.create_conversation(db, payload, card=card)
+    # 同じ Idempotency-Key で送り直されたら、この会話を返す（#68）
+    idempotency.complete(
+        kind="conversation",
+        resource_id=conversation.id,
+        response_status=status.HTTP_201_CREATED,
+    )
     return ConversationRead.model_validate(conversation)
 
 
@@ -250,6 +258,7 @@ def upload_conversation_audio(
     db: DbSession,
     storage_settings: StorageSettings,
     queue: JobQueue,
+    idempotency: Idempotency,
 ) -> ConversationRead:
     """会話の録音をアップロードする。録り直しでは古い録音を置き換える。
 
@@ -342,6 +351,11 @@ def upload_conversation_audio(
         ) from None
 
     logger.info("文字起こしのジョブを積みました: job=%s / conversation=%s", job.id, updated.id)
+    # 録音の保存とジョブの投入が済んでから記録する（#68。IDEM-11）。
+    # 同じキーで送り直されても、音声を 2 回保存せず、ジョブも積み直さない
+    idempotency.complete(
+        kind="conversation", resource_id=updated.id, response_status=status.HTTP_200_OK
+    )
     return ConversationRead.model_validate(updated)
 
 

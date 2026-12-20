@@ -14,9 +14,10 @@ ASGI サーバー（uvicorn）の役目で、FastAPI は「リクエストが来
 というルールの集まりを提供している。
 """
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.idempotency import IdempotencyResponse
 from app.api.routes import api_router
 from app.core.config import get_settings
 
@@ -51,6 +52,15 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # 再送（#68）で「もう答えが決まっている」場合の応答を返すハンドラ。
+    #
+    # 依存関係（app/api/idempotency.py）は route に渡す値しか返せないため、
+    # 完了済みの再送や 409 を、組み立て済みの応答を持った例外として投げる。
+    # ここでその中身をそのまま返す（docs/specs/idempotency.md IDEM-13・IDEM-16）。
+    @app.exception_handler(IdempotencyResponse)
+    async def _idempotency_response(_: Request, exc: IdempotencyResponse) -> Response:
+        return exc.response
 
     # エンドポイントを登録する。api_router 側で束ねているので 1 行で済む。
     app.include_router(api_router)

@@ -19,6 +19,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.deps import CurrentUser, JobQueue, OwnedCard, StorageSettings, card_not_found
+from app.api.idempotency import Idempotency
 from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
@@ -51,7 +52,9 @@ def _storage_unavailable() -> HTTPException:
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
-def create_card(payload: CardCreate, user: CurrentUser, db: DbSession) -> CardRead:
+def create_card(
+    payload: CardCreate, user: CurrentUser, db: DbSession, idempotency: Idempotency
+) -> CardRead:
     """名刺を登録する。
 
     引数の型で、値の取得元が決まる:
@@ -75,6 +78,8 @@ def create_card(payload: CardCreate, user: CurrentUser, db: DbSession) -> CardRe
         コード上で見えるようにするため。
     """
     card = crud_card.create_card(db, payload, owner_id=user.id)
+    # 同じ Idempotency-Key で送り直されたら、この名刺を返す（#68。IDEM-09）
+    idempotency.complete(kind="card", resource_id=card.id, response_status=status.HTTP_201_CREATED)
     return CardRead.model_validate(card)
 
 
@@ -396,6 +401,7 @@ def upload_card_image(
     db: DbSession,
     storage_settings: StorageSettings,
     queue: JobQueue,
+    idempotency: Idempotency,
 ) -> CardRead:
     """名刺画像をアップロードする。撮り直しでは古い画像を置き換える。
 
@@ -450,6 +456,9 @@ def upload_card_image(
 
     updated = crud_card.set_card_image_key(db, card, key)
     _enqueue_card_ocr(db, updated, queue=queue)
+    # 画像の保存とジョブの投入が済んでから記録する（#68）。
+    # 503 で終わった場合は、依存関係がキーを手放すので同じキーで再試行できる（IDEM-18）
+    idempotency.complete(kind="card", resource_id=updated.id, response_status=status.HTTP_200_OK)
     return CardRead.model_validate(updated)
 
 
