@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.person import Person
 from app.models.user import User
 
 
@@ -34,7 +35,12 @@ def card(db_session: Session) -> Card:
     db_session.add(user)
     db_session.flush()
 
-    card = Card(name="山田太郎", owner_id=user.id)
+    # 名刺は必ずどれか 1 人に属するので、人物も作る（docs/specs/people.md PSN-11）
+    person = Person(owner_id=user.id)
+    db_session.add(person)
+    db_session.flush()
+
+    card = Card(name="山田太郎", owner_id=user.id, person_id=person.id)
     db_session.add(card)
     db_session.flush()
     return card
@@ -244,7 +250,10 @@ def test_cascade_works_at_the_database_level(db_session: Session, card: Card) ->
 
 def test_deleting_a_card_keeps_other_cards_conversations(db_session: Session, card: Card) -> None:
     """削除が他の名刺の会話記録に影響しないこと。"""
-    other_card = Card(name="佐藤花子", owner_id=card.owner_id)
+    other_person = Person(owner_id=card.owner_id)
+    db_session.add(other_person)
+    db_session.flush()
+    other_card = Card(name="佐藤花子", owner_id=card.owner_id, person_id=other_person.id)
     db_session.add(other_card)
     db_session.flush()
 

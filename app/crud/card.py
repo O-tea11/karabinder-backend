@@ -25,6 +25,7 @@ from sqlalchemy import ColumnElement, func, literal, or_, select, union_all, upd
 from sqlalchemy.orm import Session, selectinload, with_expression
 from sqlalchemy.sql.selectable import ScalarSelect
 
+from app.crud.person import create_person
 from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
@@ -62,7 +63,11 @@ def create_card(db: Session, payload: CardCreate, *, owner_id: int) -> Card:
         この関数の中で確定させる。複数の操作をまとめたい場合は、
         commit しない関数を別に用意する方針にする。
     """
-    card = Card(**payload.model_dump(), owner_id=owner_id)
+    # 名刺は必ずどれか 1 人に属するため、先に人物を 1 人作る（PSN-41）。
+    # create_person は commit しないので、人物と名刺は 1 つのトランザクションで
+    # 確定する。名刺の INSERT が失敗すれば人物も残らない
+    person = create_person(db, owner_id=owner_id)
+    card = Card(**payload.model_dump(), owner_id=owner_id, person_id=person.id)
     db.add(card)
     db.commit()
     db.refresh(card)

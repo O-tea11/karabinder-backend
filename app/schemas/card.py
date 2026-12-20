@@ -129,6 +129,16 @@ class CardRead(CardBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="名刺の ID（DB が自動で採番する）", examples=[1])
+
+    # この名刺が属する人物（docs/specs/people.md PSN-17）。
+    #
+    # 名刺の ID とは別の識別子。同じ人物の名刺をまとめると、
+    # この値が同じになる（まとめ方は PATCH /cards/{card_id}/person）。
+    # 既定値を付けない理由は last_met_at・tags と同じ（required のままにする）
+    person_id: int = Field(
+        description="この名刺が属する人物の ID（名刺の ID とは別の識別子）",
+        examples=[101],
+    )
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
 

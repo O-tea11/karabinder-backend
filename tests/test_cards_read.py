@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
+from app.models.person import Person
 from tests.auth_helpers import LoggedInUser
 
 
@@ -122,7 +123,17 @@ def test_list_cards_default_limit_is_50(
     API 経由で 51 回登録すると遅いので、ここは DB に直接入れる。
     db_session はテスト終了時に巻き戻るため、後片付けは不要。
     """
-    db_session.add_all([Card(name=f"名刺{i}", owner_id=logged_in_user.id) for i in range(51)])
+    # 名刺は必ずどれか 1 人に属するので、名刺 1 枚につき人物も 1 人作る
+    # （docs/specs/people.md PSN-02・PSN-11）
+    people = [Person(owner_id=logged_in_user.id) for _ in range(51)]
+    db_session.add_all(people)
+    db_session.flush()
+    db_session.add_all(
+        [
+            Card(name=f"名刺{i}", owner_id=logged_in_user.id, person_id=person.id)
+            for i, person in enumerate(people)
+        ]
+    )
     db_session.flush()  # INSERT を発行する（commit はしない）
 
     response = auth_client.get("/cards")
