@@ -148,6 +148,14 @@ def list_unassigned_conversations(
             ),
         ),
     ] = False,
+    limit: Annotated[
+        int,
+        Query(ge=1, le=100, description="1 回に返す件数（1〜100）"),
+    ] = 50,
+    offset: Annotated[
+        int,
+        Query(ge=0, description="先頭から読み飛ばす件数"),
+    ] = 0,
 ) -> list[ConversationSummaryRead]:
     """参加者がいない会話の一覧を返す（PART-29）。
 
@@ -160,11 +168,18 @@ def list_unassigned_conversations(
     この一覧が要る理由:
         相手の名刺を消すと、その会話は参加者が 0 人になる（PART-13）。
         名刺の下の一覧からは開けなくなるので、ここから開けるようにする。
+
+    limit と offset を足した理由（#69。REC-28）:
+        未割当の会話は、名刺を消すたびに増えうる。全部返すと応答の大きさに
+        上限が無くなるので、名刺の一覧（CARD-20〜）と同じ形で区切る。
+        範囲外（limit が 0 や 101、offset が負）は FastAPI が 422 にする。
     """
     if not unassigned:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="unassigned=true を指定してください",
         )
-    conversations = crud_participant.list_unassigned_conversations(db, owner_id=user.id)
+    conversations = crud_participant.list_unassigned_conversations(
+        db, owner_id=user.id, limit=limit, offset=offset
+    )
     return [ConversationSummaryRead.model_validate(c) for c in conversations]
