@@ -204,3 +204,4 @@ API のテストは `tests/test_conversations_api.py`。
 | 2026-12-11 | #20 で `audio_url` 列を `audio_key` に改名し、入力から外した（CONV-31）。録音の API は conversation-audio.md に分けた |
 | 2026-12-08 | セルフレビューで追記: 一覧の応答の大きさ（CONV-20 の注記）を #13 で決める未解決事項として記録 |
 | 2026-12-17 | `classified_at` を追加（#29、`ATG-15`）。推定を会話記録ごとに 1 度だけにするため |
+| 2026-12-19 | 会話の出力（`ConversationSummaryRead`・`ConversationRead`）に `tags` を追加（#71、[conversation-tags.md](./conversation-tags.md) `CTAG-15`） |

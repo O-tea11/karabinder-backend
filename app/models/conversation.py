@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     # 型の注釈にだけ使う。pain_point.py もこのファイルを参照するので、
     # 実行時に import すると循環 import になる
     from app.models.pain_point import PainPoint
+    from app.models.tag import Tag
 
 
 class Conversation(Base):
@@ -150,6 +151,20 @@ class Conversation(Base):
     #   リストから外した課題を SQLAlchemy が DELETE する。
     # passive_deletes=True: 会話記録を消したときの課題は、DB の ON DELETE CASCADE が消す
     #   （SQLAlchemy が先に 1 行ずつ DELETE しない）
+    # この会話に付いたタグ（#71。docs/specs/conversation-tags.md）。
+    #
+    # secondary="conversation_tags" で中間テーブルを飛ばして読む。
+    # 名刺のタグ（Card.tags）と同じ作りだが、source を返す必要が無いので
+    # 中間テーブル側の関係（tag_links）は持たない。
+    #
+    # order_by に collate("C") を付ける理由は Card.tags と同じ（CTAG-16）。
+    # 文字の並べ方は DB の設定で決まるため、環境によって順番が変わらないようにする
+    tags: Mapped[list["Tag"]] = relationship(
+        secondary="conversation_tags",
+        order_by='Tag.name.collate("C")',
+        passive_deletes=True,
+    )
+
     pain_points: Mapped[list["PainPoint"]] = relationship(
         back_populates="conversation",
         order_by="PainPoint.position",

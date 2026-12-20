@@ -164,3 +164,48 @@ class CardTag(Base):
     def __repr__(self) -> str:
         """デバッグ時に中身が分かる表示にする。"""
         return f"<CardTag card_id={self.card_id} tag_id={self.tag_id} source={self.source}>"
+
+
+class ConversationTag(Base):
+    """「この会話にこのタグが付いている」という 1 つのつながり（#71）。
+
+    仕様は docs/specs/conversation-tags.md §3、理由は docs/25-conversation-tags.md。
+
+    card_tags と分けている理由（CTAG-03）:
+        名刺に付くタグは「その人をどう分類するか」、会話に付くタグは
+        「その日に何を話したか」で、意味が違う。同じ表に混ぜると、
+        名刺の一覧に会話のタグが出たり、その逆が起きたりする。
+
+    タグの語彙（tags）は共通にしている理由（CTAG-01）:
+        同じ「在庫管理」という言葉を、名刺にも会話にも使う。
+        別の表にすると、名前の変更（PATCH /tags/{tag_id}）を 2 か所に行う必要が出る。
+
+    source の列が無い理由（CTAG-07）:
+        保存するのは利用者が確定したタグだけで、自動で付くものが無い。
+        区別する相手がいないので列を作らない（card_tags は #29 の自動タグがあるため持つ）。
+    """
+
+    __tablename__ = "conversation_tags"
+
+    # ondelete="CASCADE": 会話記録を消すと、その会話へのタグの付与も DB が消す（CTAG-05）
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    # index=True の理由は CardTag.tag_id と同じ
+    # （主キーの先頭が conversation_id なので、タグ側からは探せない）
+    tag_id: Mapped[int] = mapped_column(
+        ForeignKey("tags.id", ondelete="CASCADE"),
+        primary_key=True,
+        index=True,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+    )
+
+    def __repr__(self) -> str:
+        """デバッグ時に中身が分かる表示にする。"""
+        return f"<ConversationTag conversation_id={self.conversation_id} tag_id={self.tag_id}>"

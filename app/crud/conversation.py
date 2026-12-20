@@ -16,7 +16,7 @@
 from collections.abc import Sequence
 
 from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models.card import Card
 from app.models.conversation import Conversation
@@ -65,6 +65,9 @@ def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:
     """
     stmt = (
         select(Conversation)
+        # タグは会話ごとに返す（CTAG-15）。まとめて読まないと、
+        # 会話の件数だけ問い合わせが増える（#35 の CSV で同じ形の問題があった）
+        .options(selectinload(Conversation.tags))
         .where(Conversation.card_id == card_id)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())
     )
@@ -94,6 +97,7 @@ def get_conversation(db: Session, conversation_id: int, *, owner_id: int) -> Con
     """
     stmt = (
         select(Conversation)
+        .options(selectinload(Conversation.tags))
         .join(Card, Card.id == Conversation.card_id)
         .where(Conversation.id == conversation_id, Card.owner_id == owner_id)
     )

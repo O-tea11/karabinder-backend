@@ -425,7 +425,9 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
     stmt = (
         select(Card)
         .options(
-            selectinload(Card.conversations),
+            # 会話のタグも一緒に読む（CTAG-15）。
+            # 入れ子にしないと、会話の件数だけ問い合わせが増える
+            selectinload(Card.conversations).selectinload(Conversation.tags),
             selectinload(Card.notes),
             selectinload(Card.tag_links),
             with_expression(Card.last_met_at, _last_met_at_expression()),

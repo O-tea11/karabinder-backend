@@ -13,7 +13,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models.card import Card
-from app.models.tag import TAG_SOURCE_AUTO, CardTag, Tag
+from app.models.conversation import Conversation
+from app.models.tag import TAG_SOURCE_AUTO, CardTag, ConversationTag, Tag
 
 
 class TagNameConflictError(Exception):
@@ -92,6 +93,25 @@ def list_tags(db: Session, *, owner_id: int) -> Sequence[Tag]:
     return db.scalars(stmt).all()
 
 
+def _tag_id_for(db: Session, *, owner_id: int, name: str) -> int:
+    """その名前のタグの ID を返す。無ければ作る（TAG-13、CTAG-09）。
+
+    名刺に付けるとき（attach_tag）と会話に付けるとき（attach_conversation_tag）の
+    両方から使う。2 か所に同じ SQL を書くと、片方だけ直して食い違う
+    （#29 で Ollama の呼び出しを 1 か所にまとめたのと同じ理由）。
+    """
+    tag_id = db.scalar(
+        insert(Tag)
+        .values(owner_id=owner_id, name=name)
+        .on_conflict_do_nothing(index_elements=[Tag.owner_id, Tag.name])
+        .returning(Tag.id)
+    )
+    if tag_id is None:
+        # もうあった。一意制約があるので、この条件で 1 行に決まる
+        tag_id = db.scalars(select(Tag.id).where(Tag.owner_id == owner_id, Tag.name == name)).one()
+    return tag_id
+
+
 def attach_tag(db: Session, card: Card, name: str) -> tuple[Tag, bool]:
     """名刺に name のタグを付ける。タグが無ければ作る。(タグ, 新しく付けたか) を返す。
 
@@ -110,16 +130,7 @@ def attach_tag(db: Session, card: Card, name: str) -> tuple[Tag, bool]:
         ON CONFLICT は PostgreSQL の SQL（標準の SQL には無い）なので、
         SQLAlchemy でも PostgreSQL 用の insert にだけ on_conflict_do_nothing がある。
     """
-    owner_id = card.owner_id
-    tag_id = db.scalar(
-        insert(Tag)
-        .values(owner_id=owner_id, name=name)
-        .on_conflict_do_nothing(index_elements=[Tag.owner_id, Tag.name])
-        .returning(Tag.id)
-    )
-    if tag_id is None:
-        # もうあった。一意制約があるので、この条件で 1 行に決まる
-        tag_id = db.scalars(select(Tag.id).where(Tag.owner_id == owner_id, Tag.name == name)).one()
+    tag_id = _tag_id_for(db, owner_id=card.owner_id, name=name)
 
     linked = db.scalar(
         insert(CardTag)
@@ -154,21 +165,7 @@ def attach_tags_automatically(db: Session, card: Card, names: Sequence[str]) -> 
     if not names:
         return 0
 
-    owner_id = card.owner_id
-    tag_ids: list[int] = []
-    for name in names:
-        tag_id = db.scalar(
-            insert(Tag)
-            .values(owner_id=owner_id, name=name)
-            .on_conflict_do_nothing(index_elements=[Tag.owner_id, Tag.name])
-            .returning(Tag.id)
-        )
-        if tag_id is None:
-            # もうあった（手動で作ったタグと同じ名前のことがある）
-            tag_id = db.scalars(
-                select(Tag.id).where(Tag.owner_id == owner_id, Tag.name == name)
-            ).one()
-        tag_ids.append(tag_id)
+    tag_ids = [_tag_id_for(db, owner_id=card.owner_id, name=name) for name in names]
 
     linked = db.scalars(
         insert(CardTag)
@@ -224,3 +221,64 @@ def _forget_loaded_tags(db: Session, card: Card) -> None:
         「読み直させる」という約束が片方だけになっているのは危ない。
     """
     db.expire(card, ["tags", "tag_links"])
+
+
+def attach_conversation_tag(db: Session, conversation: Conversation, name: str) -> tuple[Tag, bool]:
+    """会話に name のタグを付ける。タグが無ければ作る（CTAG-08〜CTAG-11）。
+
+    (タグ, 新しく付けたか) を返す。name は正規化した後の値を受け取る。
+
+    名刺の attach_tag と分けている理由:
+        付ける相手のテーブルが違う（card_tags / conversation_tags）。
+        タグを用意するところ（_tag_id_for）は共通にしている。
+
+    持ち主の決め方（CTAG-06）:
+        会話記録は名刺にひもづき、名刺に持ち主がいる。
+        会話から名刺をたどって owner_id を取る。
+    """
+    tag_id = _tag_id_for(db, owner_id=conversation.card.owner_id, name=name)
+
+    linked = db.scalar(
+        insert(ConversationTag)
+        .values(conversation_id=conversation.id, tag_id=tag_id)
+        .on_conflict_do_nothing(
+            index_elements=[ConversationTag.conversation_id, ConversationTag.tag_id]
+        )
+        .returning(ConversationTag.tag_id)
+    )
+    db.commit()
+    _forget_loaded_conversation_tags(db, conversation)
+
+    tag = db.get_one(Tag, tag_id)
+    return tag, linked is not None
+
+
+def detach_conversation_tag(db: Session, conversation: Conversation, tag_id: int) -> bool:
+    """会話からタグを外す。外せたら True（CTAG-12・CTAG-13）。
+
+    タグそのもの（tags の行）は残す。他の会話や名刺に付いていることがあるため。
+
+    他のユーザーのタグを外せない理由:
+        conversation_tags には、この会話（＝この持ち主）に付いたタグしか入っていない。
+        他のユーザーのタグ ID を指定しても、この条件に合う行が無いので False になる。
+    """
+    result = db.execute(
+        delete(ConversationTag).where(
+            ConversationTag.conversation_id == conversation.id,
+            ConversationTag.tag_id == tag_id,
+        )
+    )
+    db.commit()
+    _forget_loaded_conversation_tags(db, conversation)
+    # rowcount の扱いは detach_tag と同じ（CursorResult だが mypy には Result に見える）
+    deleted: int = result.rowcount  # type: ignore[attr-defined]
+    return deleted > 0
+
+
+def _forget_loaded_conversation_tags(db: Session, conversation: Conversation) -> None:
+    """読み込み済みの conversation.tags を捨て、次に触れたときに読み直させる。
+
+    理由は _forget_loaded_tags と同じ。付け外しは SQL で直接行うので、
+    セッションが持っている古い一覧をそのまま返さないようにする。
+    """
+    db.expire(conversation, ["tags"])
