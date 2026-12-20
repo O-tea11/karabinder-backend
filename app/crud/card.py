@@ -25,10 +25,10 @@ from sqlalchemy import ColumnElement, func, literal, or_, select, union_all, upd
 from sqlalchemy.orm import Session, selectinload, with_expression
 from sqlalchemy.sql.selectable import ScalarSelect
 
-from app.crud.person import create_person
 from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.models.person import Person
 from app.models.tag import CardTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
 
@@ -64,9 +64,18 @@ def create_card(db: Session, payload: CardCreate, *, owner_id: int) -> Card:
         commit しない関数を別に用意する方針にする。
     """
     # 名刺は必ずどれか 1 人に属するため、先に人物を 1 人作る（PSN-41）。
-    # create_person は commit しないので、人物と名刺は 1 つのトランザクションで
-    # 確定する。名刺の INSERT が失敗すれば人物も残らない
-    person = create_person(db, owner_id=owner_id)
+    # commit はこの関数の最後で 1 回だけなので、人物と名刺は 1 つの
+    # トランザクションで確定する。名刺の INSERT が失敗すれば人物も残らない。
+    #
+    # app/crud/person.py の create_person を呼ばずに同じ 3 行を書いている理由:
+    #   crud の依存を card.py → person.py の向きに作らないため。
+    #   card.py は他の crud を import しない基点にしてあり、
+    #   person.py と pain_point_cluster.py が card.py から読み取り用の式
+    #   （_last_met_at_expression など）を借りている。逆向きの import を足すと
+    #   循環 import になる
+    person = Person(owner_id=owner_id)
+    db.add(person)
+    db.flush()  # DB が採番した person.id を受け取る（commit はしない）
     card = Card(**payload.model_dump(), owner_id=owner_id, person_id=person.id)
     db.add(card)
     db.commit()
