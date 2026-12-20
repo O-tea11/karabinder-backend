@@ -14,7 +14,7 @@ from collections.abc import Iterable, Sequence
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.exc import InvalidRequestError
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.card import Card
@@ -27,6 +27,16 @@ class ParticipantsMismatchError(Exception):
 
     crud は HTTP を知らない層なので、409 を直接返さずにこの例外を送出する。
     409 に変換するのは routes の役目（PersonMismatchError と同じ）。
+    """
+
+
+class CardVanishedError(Exception):
+    """参加者に加えようとした名刺が、route が存在を確かめたあとに消えたことを表す。
+
+    route が 404 に変換する（PART-24 と同じ文面）。
+    「タブレットで参加者を直している間に、スマホで名刺を消す」は普通に起きる順番なので、
+    外部キー違反をそのまま 500 にせず、「名刺が見つかりません」を返す
+    （人物の PersonVanishedError と同じ考え方）。
     """
 
 
@@ -141,10 +151,16 @@ def set_participants(
                 ConversationParticipant.card_id.in_(to_remove),
             )
         )
-    for card_id in sorted(to_add):
-        add_participant(db, conversation_id=conversation.id, card_id=card_id)
-
-    db.commit()
+    try:
+        for card_id in sorted(to_add):
+            add_participant(db, conversation_id=conversation.id, card_id=card_id)
+        db.commit()
+    except IntegrityError as error:
+        # route が名刺の持ち主を確かめたあとに、別の端末がその名刺を消していた。
+        # 外部キー違反をそのまま上げると 500 になるので、404 に翻訳させる（PART-24）。
+        # 削除も含めて 1 つのトランザクションなので、巻き戻せば 1 件も変わらない
+        db.rollback()
+        raise CardVanishedError from error
     # 読み込み済みの participants は古いままなので捨てる（タグと同じ理由）。
     # last_met_at に相当する計算列は会話には無いので、refresh ではなく expire で足りる
     db.expire(conversation, ["participants"])
@@ -161,7 +177,32 @@ def conversations_losing_last_participant(db: Session, card_id: int) -> Sequence
     名刺を消す前に呼ぶ:
         消してから数えると、参加関係が ON DELETE CASCADE で先に消えてしまい、
         「0 人になる会話」を見つけられない。
+
+    数える前に会話の行をロックする理由（セルフレビューで気づいた）:
+        ロックが無いと、数えたあと削除するまでの間に、別の端末が
+        PUT /conversations/{id}/participants で参加者を減らせる。
+        「2 人いるから確認は要らない」と判断した直後に 1 人になると、
+        確認を求めずに未割当の会話ができる（PART-31 の約束が守られない）。
+        参加者の更新と同じ FOR NO KEY UPDATE で、どちらかを待たせる。
+
+    ID の昇順に 1 行ずつロックする理由:
+        複数の会話をロックする操作どうしが交差したとき、順番がばらばらだと
+        お互いの相手を待ち合ってデッドロックになる
+        （人物の _lock_people と同じ）。
     """
+    # 先にこの名刺が参加している会話を押さえる（数える前にロックする）
+    joined_conversation_ids = db.scalars(
+        select(ConversationParticipant.conversation_id)
+        .where(ConversationParticipant.card_id == card_id)
+        .order_by(ConversationParticipant.conversation_id)
+    ).all()
+    for conversation_id in joined_conversation_ids:
+        db.execute(
+            select(Conversation.id)
+            .where(Conversation.id == conversation_id)
+            .with_for_update(key_share=True)
+        )
+
     participant_count = (
         select(func.count())
         .select_from(ConversationParticipant)

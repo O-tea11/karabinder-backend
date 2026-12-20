@@ -58,9 +58,16 @@ class ParticipantsUpdate(BaseModel):
         card_ids を空にする操作は「最後の 1 人を外す」ことで、
         押し間違いが起きやすい。確認した証としてこの項目を要求する。
         既定を false にしているので、知らずに空を送っても 422 で止まる。
+
+    strict=True を付ける理由（#66 の CardPersonUpdate と揃える）:
+        Pydantic は既定では文字列の "7" を数値の 7 として受け取る。
+        それだと、項目の型を間違えたクライアントが 200 で通ってしまい、
+        数字に見える文字列を送り続ける実装がそのまま残る。
+        この本文は ID の配列と真偽値だけなので、型に厳しくしても
+        利用者が困る入力が無い。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
     expected_card_ids: _CardIds = Field(
         description="クライアントが把握している現在の参加名刺 ID（順序は無視する）",

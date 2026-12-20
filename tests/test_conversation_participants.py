@@ -10,14 +10,19 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from unittest import mock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core import draft_message as draft_core
 from app.core.classification import Classification
 from app.core.config import Settings
+from app.crud import participant as crud_participant
+from app.crud.participant import ConversationVanishedError, set_participants
+from app.models.conversation import Conversation
 from app.workers.tasks import classify as classify_task
 from tests.auth_helpers import LoggedInUser, log_in_new_user
 
@@ -434,3 +439,94 @@ def test_other_users_conversation_is_404(auth_client: TestClient, client: TestCl
 
     assert read.status_code == 404, read.text
     assert written.status_code == 404, written.text
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_string_card_ids_are_422(auth_client: TestClient) -> None:
+    """数字に見える文字列の名刺 ID は 422 になること（strict=True）。
+
+    #66 の PATCH /cards/{card_id}/person と到達点を揃える。
+    受け取ってしまうと、型を間違えたクライアントがそのまま動き続ける。
+    """
+    card_id = _card(auth_client, "山田太郎")
+    conversation_id = int(str(_conversation(auth_client, card_id)["id"]))
+
+    response = auth_client.put(
+        f"/conversations/{conversation_id}/participants",
+        json={"expected_card_ids": [str(card_id)], "card_ids": [str(card_id)]},
+    )
+
+    assert response.status_code == 422, response.text
+    assert _participants(auth_client, conversation_id) == [card_id]
+
+
+def test_a_card_deleted_on_another_device_is_not_a_server_error(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """持ち主を確かめたあとに名刺が消えていても、500 ではなく 404 になること（PART-24）。
+
+    何を再現しているか:
+        route は owned_card_ids で名刺の持ち主を確かめてから、参加者の行を INSERT する。
+        その間に別の端末がその名刺を消すと、外部キー違反で 500 になりうる
+        （セルフレビューで見つけた）。
+
+    どう再現するか:
+        本物の 2 台を同時に動かす代わりに、確認が通ったあとの状態を作る。
+        owned_card_ids が見る cards の行を、INSERT の直前に消すのと同じ状況を、
+        「確認のあとに DELETE を割り込ませる」差し替えで作っている。
+    """
+    staying = _card(auth_client, "山田太郎")
+    vanishing = _card(auth_client, "佐藤花子")
+    conversation_id = int(str(_conversation(auth_client, staying)["id"]))
+
+    original = crud_participant.owned_card_ids
+
+    def owned_then_delete(*args: object, **kwargs: object) -> set[int]:
+        """持ち主の確認だけを通してから、その名刺を消す（別の端末の削除に相当）。"""
+        owned = original(*args, **kwargs)  # type: ignore[arg-type]
+        db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": vanishing})
+        db_session.flush()
+        return owned
+
+    with mock.patch.object(crud_participant, "owned_card_ids", owned_then_delete):
+        response = auth_client.put(
+            f"/conversations/{conversation_id}/participants",
+            json={"expected_card_ids": [staying], "card_ids": [staying, vanishing]},
+        )
+
+    assert response.status_code == 404, response.text
+    assert "名刺が見つかりません" in response.json()["detail"]
+    # 1 件も変わっていない
+    assert _participants(auth_client, conversation_id) == [staying]
+
+    # 本文の id までは確かめない理由:
+    #   route は巻き戻したあとに「無くなっている名刺」をもう一度探して id を入れる。
+    #   このテストの削除は同じトランザクションの中なので、巻き戻しで名刺が戻り、
+    #   消えた 1 枚を特定できない（本当の 2 台なら相手の削除は確定済みなので特定できる）。
+    #   ここで確かめたいのは「500 にせず 404 を返し、1 件も変えないこと」まで。
+
+
+def test_a_conversation_deleted_on_another_device_is_not_a_server_error(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """参加者を変える途中で会話が消えていても、500 ではなく 404 になること。
+
+    set_participants は会話の行をロックしつつ読み直す。その行が無いと
+    SQLAlchemy は例外を投げるので、ConversationVanishedError に翻訳して
+    route に 404 を返させている（その経路の確認）。
+    """
+    card_id = _card(auth_client, "山田太郎")
+    conversation_id = int(str(_conversation(auth_client, card_id)["id"]))
+    conversation = db_session.get_one(Conversation, conversation_id)
+    db_session.execute(text("DELETE FROM conversations WHERE id = :id"), {"id": conversation_id})
+    db_session.flush()
+
+    with pytest.raises(ConversationVanishedError):
+        set_participants(
+            db_session,
+            conversation,
+            expected_card_ids={card_id},
+            card_ids=set(),
+        )

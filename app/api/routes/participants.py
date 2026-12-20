@@ -18,7 +18,11 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.deps import CurrentUser, OwnedConversation, card_not_found, conversation_not_found
 from app.crud import participant as crud_participant
-from app.crud.participant import ConversationVanishedError, ParticipantsMismatchError
+from app.crud.participant import (
+    CardVanishedError,
+    ConversationVanishedError,
+    ParticipantsMismatchError,
+)
 from app.db.session import DbSession
 from app.schemas.conversation import ConversationRead, ConversationSummaryRead
 from app.schemas.participant import ParticipantsRead, ParticipantsUpdate
@@ -82,7 +86,8 @@ def update_participants(
     判定の順番（PART-27）:
         ① 会話が無い・他人の会話            → 404（OwnedConversation が投げる）
         ② 本文の形（重複・型）              → 422（Pydantic が投げる）
-        ③ card_ids に他人・存在しない名刺   → 404（この関数で確かめる）
+        ③ card_ids に他人・存在しない名刺   → 404（この関数で確かめる。
+           確かめたあとに消された場合も、crud の CardVanishedError を 404 にする）
         ④ card_ids が空で未確認             → 422（この関数で確かめる）
         ⑤ expected_card_ids が現在と違う    → 409（crud が投げる）
 
@@ -114,6 +119,14 @@ def update_participants(
     except ConversationVanishedError as error:
         # 参加者を確かめたあとに、別の端末がその会話を消していた
         raise conversation_not_found(conversation.id) from error
+    except CardVanishedError as error:
+        # 持ち主を確かめたあとに、別の端末がその名刺を消していた（PART-24）。
+        # どの名刺が消えたかは外部キー違反からは分からないので、
+        # 巻き戻したあとにもう一度確かめて、無くなっている最初の 1 枚を返す
+        vanished = sorted(
+            card_ids - crud_participant.owned_card_ids(db, card_ids, owner_id=user.id)
+        )
+        raise card_not_found(vanished[0] if vanished else sorted(card_ids)[0]) from error
     except ParticipantsMismatchError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
