@@ -15,18 +15,34 @@ prefix を付けずにパスを直接書いている理由:
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Path, status
+from fastapi import APIRouter, HTTPException, Path, status
 
-from app.api.deps import CurrentUser, person_not_found
+from app.api.deps import CurrentUser, OwnedCard, person_not_found
 from app.crud import person as crud_person
+from app.crud.person import PersonMismatchError
 from app.db.session import DbSession
-from app.schemas.person import PersonRead
+from app.schemas.card import CardRead
+from app.schemas.person import CardPersonUpdate, PersonRead
 
 router = APIRouter(tags=["people"])
 
 _PERSON_NOT_FOUND: dict[int | str, dict[str, Any]] = {
     status.HTTP_404_NOT_FOUND: {
         "description": "指定した id の人物が存在しない、または他のユーザーの人物",
+    },
+}
+
+# 所属の変更では、名刺と人物のどちらでも 404 になりうる（PSN-30 の ① と ②）。
+# OpenAPI の 404 は 1 つしか書けないので、両方を 1 つの説明にまとめる
+_CARD_OR_PERSON_NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    status.HTTP_404_NOT_FOUND: {
+        "description": ("指定した id の名刺か人物が存在しない、または他のユーザーの名刺・人物"),
+    },
+    status.HTTP_409_CONFLICT: {
+        "description": (
+            "expected_person_id が現在の所属と違う（他の端末が先に所属を変えた）。"
+            "何も変更していないので、名刺を取得し直してからやり直す"
+        ),
     },
 }
 
@@ -69,3 +85,56 @@ def get_person(
     if person is None:
         raise person_not_found(person_id)
     return PersonRead.model_validate(person)
+
+
+@router.patch("/cards/{card_id}/person", responses=_CARD_OR_PERSON_NOT_FOUND)
+def update_card_person(
+    card: OwnedCard,
+    payload: CardPersonUpdate,
+    user: CurrentUser,
+    db: DbSession,
+) -> CardRead:
+    """名刺 1 枚の所属（person_id）を変える。
+
+    人物の側ではなく名刺の側のパスにしている理由（PSN-04）:
+        1 回の操作で動くのは名刺 1 枚だけ。「人物に名刺を足す」形にすると、
+        複数枚をまとめて動かす API に見えてしまう。
+
+    判定の順番（PSN-30）:
+        ① 名刺が無い・他人の名刺           → 404（OwnedCard が投げる）
+        ② 追加先の人物が無い・他人の人物   → 404（この関数で確かめる）
+        ③ 現在の所属が expected と違う     → 409（crud が投げる）
+
+        ② を crud ではなく route で行う理由:
+            「見つからない」を 404 に翻訳するのは route の仕事で、
+            crud 層は HTTP を知らない（cards.py の get_card と同じ）。
+
+    本文の検証より先に名刺を確かめる理由（PSN-40）:
+        FastAPI は依存関係（OwnedCard）を本文の検証より先に解決する。
+        そのため、他人の名刺の id に不正な本文を送っても 422 ではなく
+        404 が返り、「本文さえ直せば通る名刺がある」ことが分からない
+        （CARD-65 と同じ）。
+
+    responses に 404 と 409 を書いている理由:
+        どちらも raise HTTPException で返すため、型注釈からは分からず、
+        書かないとフロントの型に出てこない（CARD-13）。
+    """
+    if payload.person_id is not None:
+        target = crud_person.get_person(db, payload.person_id, owner_id=user.id)
+        if target is None:
+            raise person_not_found(payload.person_id)
+
+    try:
+        moved = crud_person.move_card_to_person(
+            db,
+            card,
+            expected_person_id=payload.expected_person_id,
+            person_id=payload.person_id,
+        )
+    except PersonMismatchError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="名刺の所属が変更されています",
+        ) from error
+
+    return CardRead.model_validate(moved)

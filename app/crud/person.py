@@ -1,6 +1,6 @@
 """人物（people）の DB 操作。仕様は docs/specs/people.md。"""
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload, with_expression
 
 from app.crud.card import _last_met_at_expression
@@ -83,3 +83,97 @@ def get_person_detail(db: Session, person_id: int, *, owner_id: int) -> Person |
         .where(Person.id == person_id, Person.owner_id == owner_id)
     )
     return db.scalars(stmt).one_or_none()
+
+
+class PersonMismatchError(Exception):
+    """名刺の現在の所属が、クライアントが把握していた人物と違うことを表す。
+
+    crud は HTTP を知らない層なので、409 を直接返さずにこの例外を送出する。
+    409 に変換するのは routes の役目（EmailAlreadyRegisteredError と同じ）。
+    """
+
+
+def delete_person_if_empty(db: Session, person_id: int) -> bool:
+    """名刺が 1 枚も残っていない人物を削除する（PSN-06・PSN-35・PSN-42）。削除したら True。
+
+    commit しない理由:
+        所属の変更も名刺の削除も、「名刺を動かす／消す」と
+        「空になった人物を消す」を 1 つのトランザクションで行う必要がある
+        （PSN-36）。途中で確定すると、名刺 0 枚の人物が残る瞬間ができる。
+
+    ORM の db.delete(person) ではなく DELETE 文にする理由:
+        cards.person_id は ON DELETE CASCADE なので、人物を消すと
+        名刺も道連れになりうる。ここに来る時点で名刺は 0 枚だが、
+        数え間違いがあったときに ORM 経由だと person.cards を
+        読み込んで消しにかかる。SQL なら消すのは people の 1 行だけで、
+        もし名刺が残っていれば外部キーの向きどおりに DB が判断する。
+
+    呼ぶ前に flush が必要:
+        名刺の person_id の変更が DB に届いていないと、
+        古い所属のまま数えてしまう。
+    """
+    remaining = db.scalar(select(func.count()).select_from(Card).where(Card.person_id == person_id))
+    if remaining:
+        return False
+    db.execute(delete(Person).where(Person.id == person_id))
+    return True
+
+
+def move_card_to_person(
+    db: Session, card: Card, *, expected_person_id: int, person_id: int | None
+) -> Card:
+    """名刺 1 枚の所属を変える（PSN-28〜PSN-37）。
+
+    1 回の操作で動かすのは名刺 1 枚だけ（PSN-04）。
+    呼ぶ前に、route が名刺の持ち主（OwnedCard）と追加先の人物の存在
+    （get_person）を確かめている（PSN-30 の ① と ②）。
+
+    with_for_update=True で読み直す理由（PSN-36）:
+        照合してから更新するまでの間に、他の端末が同じ名刺の所属を
+        変えるかもしれない。行を読むと同時にロックすると、
+        もう一方は「こちらが commit するまで待つ → 変わった値を読む →
+        照合に失敗して 409」になり、先に入った変更が上書きされない。
+
+        refresh を使うのは、ロックと同時にセッションの持つ値も
+        DB の値に合わせるため。別の SELECT で読むと、セッションが古い値を
+        持ったままになり、代入しても UPDATE が出ない場合がある。
+
+    何も変えずに返す 2 つの場合:
+        今の所属と同じ人物を指定した（PSN-32）… まとめ直す意味がない。
+        名刺 1 枚だけの人物を解除した（PSN-33）… 新しい人物を作ると、
+            「解除」を押すたびに人物の ID が変わってしまう。
+        どちらも commit して、取ったロックを放す。
+
+    db.refresh(card) を最後に行う理由:
+        last_met_at は問い合わせのときに計算する項目なので、
+        取り直さないと応答で null になる（update_card と同じ。CARD-61）。
+    """
+    # 行をロックしつつ、DB の現在の所属に合わせる
+    db.refresh(card, with_for_update=True)
+    current_person_id = card.person_id
+
+    if current_person_id != expected_person_id:
+        # 何も変えないので、ロックを放すために巻き戻す
+        db.rollback()
+        raise PersonMismatchError
+
+    if person_id == current_person_id:
+        db.commit()  # PSN-32
+        return card
+
+    if person_id is None:
+        remaining = db.scalar(
+            select(func.count()).select_from(Card).where(Card.person_id == current_person_id)
+        )
+        if remaining == 1:
+            db.commit()  # PSN-33
+            return card
+        # 他にも名刺がある人物からの解除なので、この名刺だけの人物を作る（PSN-34）
+        person_id = create_person(db, owner_id=card.owner_id).id
+
+    card.person_id = person_id
+    db.flush()
+    delete_person_if_empty(db, current_person_id)  # PSN-35
+    db.commit()
+    db.refresh(card)
+    return card
