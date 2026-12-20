@@ -21,6 +21,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser
@@ -31,8 +32,10 @@ from app.crud import idempotency as crud_idempotency
 from app.crud import note as crud_note
 from app.crud.idempotency import ClaimResult
 from app.db.session import DbSession
+from app.models.conversation import Conversation
+from app.models.recording import Recording
 from app.schemas.card import CardRead
-from app.schemas.conversation import ConversationRead
+from app.schemas.conversation import ConversationRead, RecordingRead
 from app.schemas.note import NoteRead
 
 # 「処理中」に返す待ち時間（秒。IDEM-14）
@@ -55,12 +58,31 @@ _LOADERS: dict[str, Callable[[Session, int, int], BaseModel | None]] = {
         is not None
         else None
     ),
+    "recording": lambda db, resource_id, owner_id: (
+        # 録音は会話の下にあるので、会話の持ち主を確かめてから読む（REC-37 と同じ）
+        RecordingRead.model_validate(recording)
+        if (recording := _owned_recording(db, resource_id, owner_id)) is not None
+        else None
+    ),
     "note": lambda db, resource_id, owner_id: (
         NoteRead.model_validate(note)
         if (note := crud_note.get_note(db, resource_id, owner_id=owner_id)) is not None
         else None
     ),
 }
+
+
+def _owned_recording(db: Session, recording_id: int, owner_id: int) -> Recording | None:
+    """ログイン中のユーザーの録音を 1 本返す（再送の読み直し用）。
+
+    会話をたどって持ち主を確かめる理由:
+        録音そのものは持ち主を持たない。会話が持つ owner_id（PART-06）で判断する。
+    """
+    return db.scalars(
+        select(Recording)
+        .join(Conversation, Conversation.id == Recording.conversation_id)
+        .where(Recording.id == recording_id, Conversation.owner_id == owner_id)
+    ).one_or_none()
 
 
 class IdempotencyResponse(Exception):

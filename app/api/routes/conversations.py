@@ -23,9 +23,9 @@
 """
 
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
 from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -43,6 +43,7 @@ from app.core import storage
 from app.core.conversation_audio import (
     MAX_AUDIO_BYTES,
     conversation_audio_key,
+    conversation_recording_key,
     detect_audio_type,
 )
 from app.core.draft_message import draft_message
@@ -50,7 +51,9 @@ from app.core.embeddings import has_summary_text
 from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
 from app.crud import participant as crud_participant
+from app.crud import recording as crud_recording
 from app.crud.participant import CardVanishedError
+from app.crud.recording import PositionTakenError
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.conversation import Conversation
@@ -60,6 +63,7 @@ from app.schemas.conversation import (
     ConversationStandaloneCreate,
     ConversationSummaryRead,
     ConversationUpdate,
+    RecordingRead,
     with_card_context,
 )
 from app.schemas.draft_message import DraftMessageCreate, DraftMessageRead
@@ -347,6 +351,9 @@ def delete_conversation(conversation: OwnedConversation, db: DbSession) -> None:
     "/conversations/{conversation_id}/audio",
     responses={
         **_CONVERSATION_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {
+            "description": "複数の録音を使う会話（recording_count が 1 以上）への単一録音の登録",
+        },
         status.HTTP_413_CONTENT_TOO_LARGE: {"description": "録音が上限（50 MB）を超える"},
         status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "m4a・mp3・WAV 以外"},
         status.HTTP_503_SERVICE_UNAVAILABLE: {
@@ -396,19 +403,18 @@ def upload_conversation_audio(
         文字起こしも worker の中で行う（faster-whisper）。
         外部の API には音声もテキストも送らない（TRN-01）。
     """
-    # 上限 + 1 バイトまでしか読まない（AUD-08）。読めた長さが上限を超えていれば、
-    # 全体を読まなくても「大きすぎる」と分かる
-    data = file.file.read(MAX_AUDIO_BYTES + 1)
-    if len(data) > MAX_AUDIO_BYTES:
+    if conversation.recording_count > 0:
+        # 新方式（複数の録音）の会話では、こちらを使わせない（REC-36）。
+        # 上書きすると、recordings 側の録音と会話直下の録音が食い違う
         raise HTTPException(
-            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-            detail="録音が大きすぎます（上限 50 MB）",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "この会話は複数の録音を使います"
+                "（POST /conversations/{id}/recordings を使ってください）"
+            ),
         )
-    if not data:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="録音が空です",
-        )
+
+    data = _read_audio_within_limit(file)
 
     # 種類はリクエストの Content-Type ではなく、中身の先頭で判定する（AUD-09）
     content_type = detect_audio_type(data)
@@ -548,6 +554,221 @@ def _recipient_card(conversation: Conversation, recipient_card_id: int | None) -
     # 参加していない名刺・他のユーザーの名刺・存在しない名刺は、すべて同じ 404 にする
     # （「その id の名刺は存在する」ことを知らせない。CARD-47 と同じ方針）
     raise card_not_found(recipient_card_id)
+
+
+def _read_audio_within_limit(file: UploadFile) -> bytes:
+    """録音を読み、大きさを確かめて返す（AUD-07・AUD-08・AUD-11）。
+
+    単一の録音（POST /audio）と複数録音（POST /recordings）の両方から使う。
+    同じ判定を 2 か所に書くと、片方だけ上限を直して食い違う。
+
+    上限 + 1 バイトまでしか読まない理由（AUD-08）:
+        読めた長さが上限を超えていれば、全体を読まなくても「大きすぎる」と分かる。
+        巨大なファイルをメモリに載せない。
+    """
+    data = file.file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="録音が大きすぎます（上限 50 MB）",
+        )
+    if not data:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="録音が空です",
+        )
+    return data
+
+
+def _enqueue_transcription_if_complete(
+    db: DbSession, conversation: Conversation, *, user: CurrentUser, queue: JobQueue
+) -> None:
+    """予定の本数がそろっていれば、文字起こしのジョブを積む（#69。REC-39）。
+
+    そろうまで待つ理由:
+        文字起こしは位置の順につないで 1 つの原文にする。1 本目だけで始めると、
+        あとから届いた分が原文に入らない（やり直しの仕組みは #70）。
+
+    一度だけ積む理由:
+        「届いた本数 == 予定の本数」になるのは、最後の 1 本を保存した
+        リクエストだけ。2 本目を保存した側だけが積むので、重複しない。
+
+    積めなかったときに 503 にする理由は単一の録音と同じ（AUD と TRN-02）。
+        録音は保存できているので、同じ位置に送り直せば（上書きして）積み直せる。
+    """
+    if crud_recording.count_recordings(db, conversation.id) < conversation.recording_count:
+        return
+    try:
+        job = enqueue(
+            transcribe_conversation,
+            conversation.id,
+            user.id,
+            user_id=user.id,
+            timeout=TRANSCRIBE_TIMEOUT_SECONDS,
+            queue=queue,
+        )
+    except RedisError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="文字起こしの受け付けに失敗しました（送り直してください）",
+        ) from None
+    logger.info(
+        "文字起こしのジョブを積みました（録音がそろいました）: job=%s / conversation=%s",
+        job.id,
+        conversation.id,
+    )
+
+
+@router.post(
+    "/conversations/{conversation_id}/recordings",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        **_CONVERSATION_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {
+            "description": (
+                "その位置にはもう録音がある（別のキーで送られた）、"
+                "または旧方式の会話（recording_count が 0）への登録"
+            ),
+        },
+        status.HTTP_413_CONTENT_TOO_LARGE: {"description": "録音が上限（50 MB）を超える"},
+        status.HTTP_415_UNSUPPORTED_MEDIA_TYPE: {"description": "m4a・mp3・WAV 以外"},
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "録音の保存先、または文字起こしの受け付けに接続できない",
+        },
+    },
+)
+def upload_recording(
+    conversation: OwnedConversation,
+    file: UploadFile,
+    user: CurrentUser,
+    db: DbSession,
+    storage_settings: StorageSettings,
+    queue: JobQueue,
+    idempotency: RequiredIdempotency,
+    position: Annotated[
+        int,
+        Form(ge=1, description="何本目か（1 から、会話の recording_count まで）"),
+    ],
+) -> RecordingRead:
+    """録音を 1 本保存する（#69。REC-30〜REC-35）。
+
+    1 本ずつ受け取る理由（REC-10）:
+        端末で結合させると、途中で通信が切れたときに全体を送り直すことになる。
+
+    position を一緒に受け取る理由:
+        到着の順番は当てにならない（2 本目が先に届くことがある）。
+        再生と文字起こしは録音した順でなければ意味が通らない。
+
+    処理の順番（AUD-10 と同じ）:
+        持ち主の確認 → 会話の方式と位置の確認 → 大きさ → 形式 →
+        ストレージに保存 → DB に記録 → そろっていれば文字起こしを積む。
+        検証に失敗したら、ストレージにも DB にも書かない。
+
+    def（同期）で書いている理由は、録音のアップロード（AUD）と同じ。
+    """
+    if conversation.recording_count == 0:
+        # 旧方式の会話（単一の録音）には POST /audio を使う（REC-35）
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "この会話は単一の録音を使います（POST /conversations/{id}/audio を使ってください）"
+            ),
+        )
+    if position > conversation.recording_count:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"position は 1〜{conversation.recording_count} の範囲で指定してください",
+        )
+
+    data = _read_audio_within_limit(file)
+    content_type = detect_audio_type(data)
+    if content_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="m4a・mp3・WAV の音声だけを受け付けます",
+        )
+
+    key = conversation_recording_key(conversation.id, position)
+    try:
+        storage.put_object(key, data, content_type=content_type, settings=storage_settings)
+    except storage.CONNECTION_ERRORS:
+        raise _storage_unavailable() from None
+
+    try:
+        recording = crud_recording.create_recording(
+            db,
+            conversation,
+            position=position,
+            audio_key=key,
+            content_type=content_type,
+        )
+    except PositionTakenError as error:
+        # 別のキーで同じ位置に送られた（REC-34）。先に入った録音を上書きしない。
+        # ストレージには今回の音声が書かれてしまうが、キーは位置ごとに決まっているので
+        # 同じ中身で上書きされるだけ（新しい行は作らない）
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"{position} 本目の録音はすでにあります",
+        ) from error
+
+    _enqueue_transcription_if_complete(db, conversation, user=user, queue=queue)
+    idempotency.complete(
+        kind="recording", resource_id=recording.id, response_status=status.HTTP_201_CREATED
+    )
+    return RecordingRead.model_validate(recording)
+
+
+@router.get(
+    "/conversations/{conversation_id}/recordings/{recording_id}",
+    response_class=Response,
+    responses={
+        status.HTTP_200_OK: {
+            "content": {"audio/mp4": {}, "audio/mpeg": {}, "audio/wav": {}},
+            "description": "録音のバイト列",
+        },
+        status.HTTP_404_NOT_FOUND: {
+            "description": (
+                "会話記録が存在しない、他のユーザーの会話記録、またはその会話の録音ではない"
+            ),
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "録音の保存先に接続できない"},
+    },
+)
+def get_recording_audio(
+    conversation: OwnedConversation,
+    recording_id: int,
+    db: DbSession,
+    storage_settings: StorageSettings,
+) -> Response:
+    """録音 1 本を返す（REC-37）。
+
+    会話を先に確かめる理由:
+        持ち主の確認は会話の側で行う（OwnedConversation）。
+        そのうえで「その会話の録音か」を確かめるので、他人の録音 ID を
+        渡されても 404 になる。
+
+    ヘッダーは単一の録音（AUD-12）と同じ。第三者の声を含むため、
+    共有キャッシュに置かせない。
+    """
+    no_audio = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="録音がありません")
+    recording = crud_recording.get_recording(db, recording_id, conversation_id=conversation.id)
+    if recording is None:
+        raise no_audio
+    try:
+        stored = storage.get_object(recording.audio_key, settings=storage_settings)
+    except storage.ObjectNotFoundError:
+        raise no_audio from None
+    except storage.CONNECTION_ERRORS:
+        raise _storage_unavailable() from None
+
+    return Response(
+        content=stored.data,
+        media_type=recording.content_type,
+        headers={
+            "Cache-Control": "private, no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post(

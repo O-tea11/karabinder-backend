@@ -460,6 +460,7 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
             selectinload(Card.conversations).options(
                 selectinload(Conversation.tags),
                 selectinload(Conversation.participants),
+                selectinload(Conversation.recordings),
             ),
             selectinload(Card.notes),
             selectinload(Card.tag_links),

@@ -75,3 +75,17 @@ def conversation_audio_key(conversation_id: int) -> str:
     （名刺画像と同じ考え方。docs/11-card-image.md §6）。
     """
     return f"conversations/{conversation_id}/audio"
+
+
+def conversation_recording_key(conversation_id: int, position: int) -> str:
+    """複数録音のうち 1 本のキー（#69。REC-11）。
+
+    位置ごとに決めて、同じ位置への送り直しでは同じキーに上書きする。
+    アップロードのたびに新しいキーにすると、古い音声（第三者の声を含む個人情報）が
+    誰にも参照されないまま残る（conversation_audio_key と同じ考え方）。
+
+    単一の録音（conversations/{id}/audio）と場所を分けている理由:
+        旧方式の録音を上書きしないため。会話は片方の方式しか使わない（REC-13）が、
+        同じキーにすると移行のときに取り違える。
+    """
+    return f"conversations/{conversation_id}/recordings/{position}"

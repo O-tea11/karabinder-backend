@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.embeddings import EMBEDDING_DIMENSIONS
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     # 型の注釈にだけ使う。pain_point.py もこのファイルを参照するので、
     # 実行時に import すると循環 import になる
     from app.models.pain_point import PainPoint
+    from app.models.recording import Recording
     from app.models.tag import Tag
 
 
@@ -91,6 +92,17 @@ class Conversation(Base):
     # （AUD-04）。
     audio_key: Mapped[str | None] = mapped_column(String(1024))
 
+    # これから届く録音の本数（#69。REC-12）。
+    #
+    # 0 の会話は「旧方式」とみなし、conversations.audio_key を使う（REC-13）。
+    # 1 以上なら recordings テーブルの側を使う。
+    #
+    # 本数を先に受け取る理由:
+    #   「全部そろったら文字起こしを始める」（REC-39）を判断するには、
+    #   何本来る予定かが分かっている必要がある。
+    #   届いた数だけで判断すると、2 本目を待たずに 1 本目で始めてしまう。
+    recording_count: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+
     # 会話ごとのメモ（#69。docs/specs/conversation-notes-recordings.md REC-01）。
     #
     # 名刺のメモ（notes テーブル）と分けている理由:
@@ -145,6 +157,20 @@ class Conversation(Base):
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
+    )
+
+    # この会話に届いている録音（#69。REC-38）。
+    #
+    # order_by: 位置の昇順。到着の順番は当てにならない（2 本目が先に届くことがある）ので、
+    #   録音した順に並べる。指定しないと並びが DB の都合になる。
+    #
+    # cascade="all, delete-orphan" を付けない理由:
+    #   会話を消したときの録音の行の削除は DB の ON DELETE CASCADE に任せる
+    #   （passive_deletes=True）。ストレージ上の音声の削除は別の話で、
+    #   いまは会話の削除で消していない（録音の削除 API も無い。#70 以降で扱う）
+    recordings: Mapped[list["Recording"]] = relationship(
+        order_by="Recording.position",
+        passive_deletes=True,
     )
 
     # この会話に参加した名刺（PART-16・PART-17）。

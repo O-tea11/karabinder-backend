@@ -36,6 +36,30 @@ from pydantic import (
 from app.schemas.tag import TagRead
 
 
+class RecordingRead(BaseModel):
+    """録音 1 本の出力（#69。REC-30・REC-38）。
+
+    audio_key を返さない理由（AUD-05 と同じ）:
+        ストレージ上の場所は内部の都合で、クライアントが知る必要が無い。
+        取得は API 経由（GET /conversations/{id}/recordings/{recording_id}）に限る。
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int = Field(description="録音の ID", examples=[501])
+    position: int = Field(description="何本目か（1 から始まる）", examples=[1])
+    conversation_id: int = Field(description="この録音が属する会話の ID", examples=[45])
+
+    @computed_field(  # type: ignore[prop-decorator]
+        description="録音を取得する API の相対パス（取得にはログインが必要）",
+        examples=["/conversations/45/recordings/501"],
+    )
+    @property
+    def audio_url(self) -> str:
+        """録音を取得する URL を組み立てる（AUD-05 と同じ考え方）。"""
+        return f"/conversations/{self.conversation_id}/recordings/{self.id}"
+
+
 class ConversationBase(BaseModel):
     """追加と出力で共通する項目。
 
@@ -122,6 +146,15 @@ class ConversationStandaloneCreate(ConversationBase):
         examples=[[7, 15]],
     )
 
+    recording_count: Annotated[int, Field(ge=0, le=20)] = Field(
+        default=0,
+        description=(
+            "これから送る録音の本数（0〜20）。1 以上にすると、その本数がそろうまで"
+            "文字起こしを始めない。作成時に決め、あとから変えられない"
+        ),
+        examples=[2],
+    )
+
     @field_validator("participant_card_ids")
     @classmethod
     def reject_duplicates(cls, value: list[int]) -> list[int]:
@@ -135,8 +168,6 @@ class ConversationStandaloneCreate(ConversationBase):
 
         route ではなくここに置く理由:
             「何をもって中身とするか」は入力の意味の話なので、スキーマ側に置く。
-            録音の予定本数（recording_count）は 2 本目の PR で足し、
-            そのときにこの判定に加える。
 
         文字起こしと要約も数える理由（セルフレビューで気づいた）:
             メモを消すときの判定（REC-08）は、文字起こしや要約があれば
@@ -150,6 +181,7 @@ class ConversationStandaloneCreate(ConversationBase):
             or bool(self.note)
             or bool(self.transcript)
             or bool(self.summary)
+            or self.recording_count > 0
         )
 
 
@@ -303,6 +335,15 @@ class ConversationSummaryRead(BaseModel):
         description="この会話に付いたタグ（名前の順）。無ければ空の配列",
         examples=[["二重入力", "在庫管理"]],
     )
+    # これから届く録音の本数（#69。REC-38）。旧方式（単一の録音）では 0
+    recording_count: int = Field(
+        description="この会話に送られる録音の本数（旧方式の単一録音では 0）",
+        examples=[2],
+    )
+    # 届いている録音（位置の昇順。REC-38）。旧方式では空の配列
+    recordings: list[RecordingRead] = Field(
+        description="届いている録音（位置の昇順）。旧方式の単一録音では空の配列",
+    )
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
 
@@ -365,6 +406,10 @@ class ConversationSummaryRead(BaseModel):
             フロントが API のベース URL とつなげて使う。
             サーバーが自分のホスト名を知らなくて済む（名刺画像と同じ）。
         """
+        if self.recording_count > 0:
+            # 新方式（複数の録音）では、録音ごとの audio_url を recordings が持つ。
+            # 会話直下の audio_url を返すと「1 本目だけ取れる」と誤解される（REC-38）
+            return None
         if self.audio_key is None:
             return None
         return f"/conversations/{self.id}/audio"

@@ -80,6 +80,8 @@ def get_person_detail(db: Session, person_id: int, *, owner_id: int) -> Person |
                 selectinload(Card.conversations).options(
                     selectinload(Conversation.tags),
                     selectinload(Conversation.participants),
+                    selectinload(Conversation.recordings),
+                    selectinload(Conversation.recordings),
                 ),
                 selectinload(Card.notes),
                 selectinload(Card.tag_links),
