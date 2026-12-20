@@ -35,6 +35,7 @@ from app.api.deps import (
     OwnedCard,
     OwnedConversation,
     StorageSettings,
+    card_not_found,
     conversation_not_found,
 )
 from app.core import storage
@@ -48,11 +49,14 @@ from app.core.embeddings import has_summary_text
 from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
 from app.db.session import DbSession
+from app.models.card import Card
+from app.models.conversation import Conversation
 from app.schemas.conversation import (
     ConversationCreate,
     ConversationRead,
     ConversationSummaryRead,
     ConversationUpdate,
+    with_card_context,
 )
 from app.schemas.draft_message import DraftMessageCreate, DraftMessageRead
 from app.workers.queue import enqueue
@@ -118,7 +122,9 @@ def create_conversation(
         存在しない名刺・他人の名刺のどちらも 404 になる
         （403 にすると「その id の名刺は存在する」ことが分かってしまう。CARD-47）。
     """
-    conversation = crud_conversation.create_conversation(db, payload, card_id=card.id)
+    # URL の名刺 1 枚を参加者にして作る（PART-38）。
+    # 複数人をまとめて指定する作り方（POST /conversations）は #69 で足す
+    conversation = crud_conversation.create_conversation(db, payload, card=card)
     return ConversationRead.model_validate(conversation)
 
 
@@ -138,7 +144,11 @@ def list_conversations(card: OwnedCard, db: DbSession) -> list[ConversationSumma
         （docs/10-phase4-conversations.md 3.1）。
     """
     conversations = crud_conversation.list_conversations(db, card_id=card.id)
-    return [ConversationSummaryRead.model_validate(c) for c in conversations]
+    # この一覧は名刺の下（/cards/{card_id}/conversations）なので、
+    # card_id をその名刺の ID にする（PART-36）
+    return with_card_context(
+        (ConversationSummaryRead.model_validate(c) for c in conversations), card.id
+    )
 
 
 @router.get("/conversations/{conversation_id}", responses=_CONVERSATION_NOT_FOUND)
@@ -389,6 +399,40 @@ def get_conversation_audio(
     )
 
 
+def _recipient_card(conversation: Conversation, recipient_card_id: int | None) -> Card:
+    """お礼メールの宛先にする名刺を返す（PART-39〜PART-42）。
+
+    参加者が 1 人なら省略できる（PART-40）:
+        選ぶ余地が無いので、毎回 recipient_card_id を送らせる意味がない。
+
+    参加者が 2 人以上で省略されたら 422（PART-39）:
+        「宛先を選んでいない」という入力の誤りなので、404 ではなく 422 にする。
+
+    参加者が 0 人なら 409（PART-42）:
+        入力の誤りではなく、会話の状態（未割当。PART-13）のせいで作れない。
+        参加者を戻してから、やり直してもらう。
+    """
+    participants = conversation.participants
+    if not participants:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="この会話には参加者がいません（参加者を戻してから作成してください）",
+        )
+    if recipient_card_id is None:
+        if len(participants) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="参加者が複数いるので recipient_card_id を指定してください",
+            )
+        return participants[0]
+    for card in participants:
+        if card.id == recipient_card_id:
+            return card
+    # 参加していない名刺・他のユーザーの名刺・存在しない名刺は、すべて同じ 404 にする
+    # （「その id の名刺は存在する」ことを知らせない。CARD-47 と同じ方針）
+    raise card_not_found(recipient_card_id)
+
+
 @router.post(
     "/conversations/{conversation_id}/draft-message",
     responses={
@@ -431,7 +475,11 @@ def create_draft_message(
             detail="会話の要約がありません",
         )
 
-    card = conversation.card
+    # 宛先の名刺を決める（PART-39〜PART-42）。
+    # サーバーが勝手に「先頭の参加者」を選ばない理由:
+    #   誰宛てのお礼かは利用者にしか分からない。複数人いるのに自動で選ぶと、
+    #   気づかないまま別の人宛ての文面が送られる
+    card = _recipient_card(conversation, payload.recipient_card_id)
     try:
         draft = draft_message(
             name=card.name,

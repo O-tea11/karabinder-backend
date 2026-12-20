@@ -19,6 +19,7 @@ card_id を入力に含めない理由:
     （名刺の owner_id を入力に含めないのと同じ理由。docs/09-authorization.md §5）。
 """
 
+from collections.abc import Iterable
 from datetime import datetime
 
 from pydantic import (
@@ -28,6 +29,7 @@ from pydantic import (
     Field,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 from app.schemas.tag import TagRead
@@ -124,6 +126,9 @@ class ConversationSummaryRead(BaseModel):
     card_id を含める理由:
         編集・削除は /conversations/{id} で呼ぶため、クライアントは
         「この記録がどの名刺のものか」を知る必要がある。
+        #67 からは会話に複数の名刺が参加できるので、一覧は
+        participant_card_ids で返し、card_id は互換のための値にした
+        （PART-34・PART-35）。
 
     ConversationBase を継承していない理由:
         あちらは入力（ConversationCreate）用で transcript を含む。
@@ -135,7 +140,31 @@ class ConversationSummaryRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int = Field(description="会話記録の ID（DB が自動で採番する）", examples=[1])
-    card_id: int = Field(description="ひもづく名刺の ID", examples=[1])
+    # 互換のための「代表の名刺 ID」（#67。PART-35）。
+    #
+    # null になる場合があるので、型を int | None にした:
+    #   参加者を全員外した会話（未割当。PART-13）では、代表にできる名刺が無い。
+    #   旧いアプリは単一の名刺 ID を前提にしているため、項目自体は残す。
+    #
+    # 名刺の下の一覧・名刺の詳細・人物の詳細では、その名刺の ID に差し替える
+    # （PART-36。app/schemas/conversation.py の with_card_context）
+    # 既定を None にして、検証のあとに participant_card_ids から埋める（下の _fill_card_id）。
+    # モデル側に property を置かない理由は app/models/conversation.py に書いた
+    card_id: int | None = Field(
+        default=None,
+        description=(
+            "互換のための名刺 ID。参加者のうちいちばん小さい ID（名刺の文脈で読むときは"
+            "その名刺の ID）。参加者がいなければ null"
+        ),
+        examples=[1],
+    )
+    # この会話に参加した名刺の ID（#67。PART-34）。昇順。
+    #
+    # 既定値を付けない理由は pain_points・tags と同じ（required のままにする）
+    participant_card_ids: list[int] = Field(
+        description="この会話に参加した名刺の ID（昇順）。参加者がいなければ空の配列",
+        examples=[[7, 15]],
+    )
     met_at: datetime = Field(description="会った日時")
     event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
     summary: str | None = Field(default=None, description="要約")
@@ -173,6 +202,24 @@ class ConversationSummaryRead(BaseModel):
     )
     created_at: datetime = Field(description="登録日時（DB の時計で記録される）")
     updated_at: datetime = Field(description="最終更新日時")
+
+    @model_validator(mode="after")
+    def _fill_card_id(self) -> "ConversationSummaryRead":
+        """互換のための card_id を、参加名刺の ID から埋める（PART-35）。
+
+        mode="after" にしている理由:
+            participant_card_ids の検証が済んだあとに使いたい。
+            before だと、ORM のオブジェクトと dict のどちらが来るかで
+            書き方を分ける必要がある。
+
+        既に値が入っていれば触らない:
+            名刺の文脈で読むときは、その名刺の ID に差し替える（PART-36）。
+            差し替えは with_card_context が model_copy で行うので
+            ここは通らないが、明示的に組み立てた場合にも上書きしない。
+        """
+        if self.card_id is None and self.participant_card_ids:
+            self.card_id = self.participant_card_ids[0]
+        return self
 
     # DB の audio_key（ストレージ上のキー）を読み込むためだけの項目。
     # exclude=True にすると、レスポンスにも OpenAPI にも出ない。
@@ -228,3 +275,23 @@ class ConversationRead(ConversationSummaryRead):
     """
 
     transcript: str | None = Field(default=None, description="文字起こしの全文")
+
+
+def with_card_context(
+    conversations: Iterable[ConversationSummaryRead], card_id: int
+) -> list[ConversationSummaryRead]:
+    """名刺の文脈で読む会話の card_id を、その名刺の ID に差し替える（PART-36）。
+
+    なぜ差し替えるか:
+        card_id の既定は「参加者のうちいちばん小さい ID」（PART-35）。
+        名刺 15 の詳細を開いているのに、card_id が 7（同じ会話に参加している
+        別の名刺）になっていると、クライアントは「今見ている名刺の会話か」を
+        判断できない。名刺の下の一覧・名刺の詳細・人物の詳細のように、
+        どの名刺の文脈かがはっきりしている場所では、その名刺の ID にする。
+
+    model_copy を使う理由:
+        Pydantic のモデルは、検証が済んだあとに項目を入れ替えると
+        もう一度の検証が走らない。copy で新しい値を入れた写しを作る方が、
+        「検証済みの形を保ったまま 1 項目だけ変える」意図に合う。
+    """
+    return [conversation.model_copy(update={"card_id": card_id}) for conversation in conversations]

@@ -374,19 +374,24 @@ def test_delete_conversation_twice_returns_404(auth_client: TestClient, card_id:
     assert auth_client.delete(f"/conversations/{created['id']}").status_code == 404
 
 
-def test_deleting_a_card_deletes_its_conversations(auth_client: TestClient, card_id: int) -> None:
-    """名刺を削除すると、その会話記録も API から見えなくなること。
+def test_deleting_a_card_keeps_its_conversations(auth_client: TestClient, card_id: int) -> None:
+    """名刺を削除しても、その会話記録は残ること（#67。PART-12・PART-31）。
 
-    Issue #11 で DB に付けた ON DELETE CASCADE が、
-    API 経由の削除でも効いていることの確認。
+    #67 より前は、名刺の削除で会話記録も消えていた（CONV-05 の ON DELETE CASCADE）。
+    複数人の会話を扱えるようにしたので、消えるのは参加関係だけにした。
+    参加者がこの名刺だけの会話があると、確認なしの削除は 409 で止まる。
     """
     created = _add(auth_client, card_id)
 
-    assert auth_client.delete(f"/cards/{card_id}").status_code == 204
+    refused = auth_client.delete(f"/cards/{card_id}")
 
-    # 会話記録も消えている（編集も削除もできない）
-    assert auth_client.patch(f"/conversations/{created['id']}", json={}).status_code == 404
-    assert auth_client.delete(f"/conversations/{created['id']}").status_code == 404
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["conversation_ids"] == [created["id"]]
+
+    # 確認したうえで削除すると、名刺は消えて会話記録は残る
+    assert auth_client.delete(f"/cards/{card_id}?keep_unassigned=true").status_code == 204
+    assert auth_client.get(f"/cards/{card_id}").status_code == 404
+    assert auth_client.patch(f"/conversations/{created['id']}", json={}).status_code == 200
 
 
 # ================================================================ ログインと持ち主

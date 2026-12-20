@@ -20,6 +20,7 @@ schemas/ との違い:
 from app.db.base import Base
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.conversation_participant import ConversationParticipant
 from app.models.note import Note
 from app.models.pain_point import PainPoint
 from app.models.pain_point_cluster import PainPointCluster
@@ -41,6 +42,7 @@ __all__ = [
     "Card",
     "CardTag",
     "Conversation",
+    "ConversationParticipant",
     "ConversationTag",
     "Note",
     "PainPoint",

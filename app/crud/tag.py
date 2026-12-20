@@ -233,10 +233,10 @@ def attach_conversation_tag(db: Session, conversation: Conversation, name: str) 
         タグを用意するところ（_tag_id_for）は共通にしている。
 
     持ち主の決め方（CTAG-06）:
-        会話記録は名刺にひもづき、名刺に持ち主がいる。
-        会話から名刺をたどって owner_id を取る。
+        #67 から会話記録が自分で owner_id を持つ（PART-06）ので、そのまま使う。
+        それ以前は名刺をたどっていたが、参加者が 0 人になりうるため変えた。
     """
-    tag_id = _tag_id_for(db, owner_id=conversation.card.owner_id, name=name)
+    tag_id = _tag_id_for(db, owner_id=conversation.owner_id, name=name)
 
     linked = db.scalar(
         insert(ConversationTag)

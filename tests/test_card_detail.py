@@ -224,12 +224,24 @@ def test_card_detail_loads_conversations_in_one_extra_query(
     # 「conversations という語を含む SELECT」では数えられない。
     # Issue #14 で last_met_at（会話記録の met_at の最大値）を足したため、
     # 名刺を取る SELECT 自体が conversations への副問い合わせを含むようになった。
-    # 数えたいのは「会話記録の行を読み込む SELECT」なので、
-    # conversations から始まる SELECT に絞る。
+    # 数えたいのは「会話記録の行を読み込む SELECT」なので、その SELECT の
+    # 始まり方で絞る。#67 で会話と名刺が多対多になり、selectinload が
+    # 中間テーブルから読むようになったため、始まりが
+    # 「SELECT conversation_participants.card_id ...」に変わった。
+    # 始まり方だけでは足りない理由:
+    #   会話に参加した名刺（participant_card_ids。PART-34）を読む SELECT も
+    #   conversation_participants から始まる。読んでいる先で見分ける。
+    normalized = [" ".join(s.split()) for s in statements]
     conversation_selects = [
-        s for s in statements if s.lstrip().upper().startswith("SELECT CONVERSATIONS.")
+        s for s in normalized if "FROM conversation_participants JOIN conversations" in s
+    ]
+    participant_selects = [
+        s for s in normalized if "FROM conversation_participants JOIN cards" in s
     ]
     assert len(conversation_selects) == 1, f"会話記録の SELECT が {len(conversation_selects)} 本"
+    assert len(participant_selects) == 1, (
+        f"参加名刺の SELECT が {len(participant_selects)} 本（会話の件数ぶん増えていないか）"
+    )
 
 
 def test_get_card_detail_loads_conversations_eagerly(

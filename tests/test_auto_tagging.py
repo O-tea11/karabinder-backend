@@ -233,7 +233,8 @@ def test_job_does_not_overwrite_an_existing_industry(
 
     result = classify_task.classify_conversation(conversation_id, logged_in_user.id)
 
-    assert "業界 なし" in result
+    # #67 で「業界を入れた名刺の枚数」を返すようになった（参加者全員に反映するため。PART-43）
+    assert "業界 0 枚" in result
     db_session.expire_all()
     card = db_session.get(Card, card_id)
     assert card is not None

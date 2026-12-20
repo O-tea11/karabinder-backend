@@ -87,20 +87,28 @@ def classify_conversation(conversation_id: int, user_id: int) -> str:
             logger.info("推定中に他のジョブが推定を終えていました: id=%s", conversation_id)
             return "すでに推定済みです"
 
-        card = conversation.card
-        industry_set = False
-        if result.industry is not None:
-            industry_set = crud_card.set_card_industry_if_empty(db, card, result.industry)
-        attached = crud_tag.attach_tags_automatically(db, card, result.tags)
+        # 参加者全員の名刺に反映する（#67。PART-43）。
+        # 会話の内容はその場にいた全員に関係するので、1 人目だけに付けると
+        # 「同じ会話から推定したのに、名刺によってタグが違う」状態になる。
+        # 参加者が 0 人の会話（未割当。PART-13）では付ける相手がいないため、
+        # 推定済みの印だけを付けて終わる
+        industry_set = 0
+        attached = 0
+        for card in conversation.participants:
+            if result.industry is not None and crud_card.set_card_industry_if_empty(
+                db, card, result.industry
+            ):
+                industry_set += 1
+            attached += crud_tag.attach_tags_automatically(db, card, result.tags)
         crud_conversation.mark_conversation_classified(db, conversation)
 
     logger.info(
-        "推定を反映しました: id=%s / タグ %d 個 / 業界 %s",
+        "推定を反映しました: id=%s / タグ %d 個 / 業界を入れた名刺 %d 枚",
         conversation_id,
         attached,
-        "入れた" if industry_set else "入れず",
+        industry_set,
     )
-    return f"タグ {attached} 個 / 業界 {'あり' if industry_set else 'なし'}"
+    return f"タグ {attached} 個 / 業界 {industry_set} 枚"
 
 
 if __name__ == "__main__":

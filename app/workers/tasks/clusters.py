@@ -38,6 +38,7 @@ from app.core.config import Settings, get_settings
 from app.db.engine import SessionLocal
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.conversation_participant import ConversationParticipant
 from app.models.pain_point import PainPoint
 from app.models.pain_point_cluster import PainPointCluster
 from app.models.user import User
@@ -94,10 +95,16 @@ def cluster_pain_points(user_id: int) -> str:
                 PainPoint.text,
                 PainPoint.embedding,
                 PainPoint.cluster_id,
-                Conversation.card_id,
+                # 参加者ごとに 1 行（PART-44）。複数人の会話の課題は、
+                # 参加していた名刺それぞれの課題として数える
+                ConversationParticipant.card_id,
             )
             .join(Conversation, Conversation.id == PainPoint.conversation_id)
-            .join(Card, Card.id == Conversation.card_id)
+            .join(
+                ConversationParticipant,
+                ConversationParticipant.conversation_id == Conversation.id,
+            )
+            .join(Card, Card.id == ConversationParticipant.card_id)
             .where(Card.owner_id == user_id, PainPoint.embedding.is_not(None))
             .order_by(PainPoint.id)
         ).all()
@@ -177,8 +184,12 @@ def cluster_pain_points(user_id: int) -> str:
         member_ids = [pain_point_id for _, ids in named for pain_point_id in ids]
         alive = dict(
             db.execute(
-                select(PainPoint.id, Conversation.card_id)
+                select(PainPoint.id, ConversationParticipant.card_id)
                 .join(Conversation, Conversation.id == PainPoint.conversation_id)
+                .join(
+                    ConversationParticipant,
+                    ConversationParticipant.conversation_id == Conversation.id,
+                )
                 .where(
                     or_(
                         PainPoint.id.in_(member_ids),
@@ -278,12 +289,11 @@ def enqueue_cluster_rebuild(user_id: int, *, settings: Settings | None = None) -
 def enqueue_all(db: Session, *, settings: Settings | None = None) -> int:
     """課題のベクトルを持つユーザーごとに、作り直しのジョブを積む（CLU-18）。積んだ件数を返す。"""
     user_ids = db.scalars(
-        select(Card.owner_id)
+        select(Conversation.owner_id)
         .distinct()
-        .join(Conversation, Conversation.card_id == Card.id)
         .join(PainPoint, PainPoint.conversation_id == Conversation.id)
         .where(PainPoint.embedding.is_not(None))
-        .order_by(Card.owner_id)
+        .order_by(Conversation.owner_id)
     ).all()
     count = 0
     for user_id in user_ids:

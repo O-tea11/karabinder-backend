@@ -261,7 +261,10 @@ def test_deleting_a_card_shrinks_the_group_at_once(auth_client: TestClient, worl
     採用のグループは 2 人 → 1 人になり、一覧からは消えるが、
     ID を直接開けば残りの 1 人を返す（自分のグループなので 404 にしない）。
     """
-    assert auth_client.delete(f"/cards/{world.suzuki}").status_code == 204
+    # keep_unassigned=true を付ける理由（#67。PART-31）:
+    #   鈴木さんの会話は参加者がこの名刺だけなので、確認なしの削除は 409 で止まる。
+    #   会話（と課題）は未割当として残り、グループからは名刺が減る
+    assert auth_client.delete(f"/cards/{world.suzuki}?keep_unassigned=true").status_code == 204
 
     listing = {c["id"]: c for c in auth_client.get("/clusters").json()}
     assert listing[world.stock]["card_count"] == 2

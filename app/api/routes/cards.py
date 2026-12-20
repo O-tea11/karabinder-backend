@@ -14,6 +14,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -21,11 +22,13 @@ from app.api.deps import CurrentUser, JobQueue, OwnedCard, StorageSettings, card
 from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
+from app.crud import participant as crud_participant
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.tag import TAG_NAME_MAX_LENGTH
 from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
+from app.schemas.conversation import with_card_context
 from app.schemas.tag import normalize_tag_name
 from app.workers.queue import enqueue
 from app.workers.tasks.ocr import run_card_ocr
@@ -210,7 +213,11 @@ def get_card(card_id: int, user: CurrentUser, db: DbSession) -> CardDetailRead:
     card = crud_card.get_card_detail(db, card_id, owner_id=user.id)
     if card is None:
         raise card_not_found(card_id)
-    return CardDetailRead.model_validate(card)
+    detail = CardDetailRead.model_validate(card)
+    # 名刺の詳細に入る会話は、この名刺の文脈で読む（PART-36）
+    return detail.model_copy(
+        update={"conversations": with_card_context(detail.conversations, card.id)}
+    )
 
 
 @router.patch(
@@ -267,12 +274,32 @@ def update_card(card: OwnedCard, payload: CardUpdate, db: DbSession) -> CardRead
         status.HTTP_404_NOT_FOUND: {
             "description": "指定した id の名刺が存在しない、または他のユーザーの名刺",
         },
+        status.HTTP_409_CONFLICT: {
+            "description": (
+                "参加者がこの名刺だけの会話がある（PART-31）。名刺も会話も変更していない。"
+                "本文の conversation_ids を利用者に見せ、"
+                "残してよければ ?keep_unassigned=true を付けて送り直す"
+            ),
+        },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "description": "名刺に画像があり、画像の保存先に接続できない（名刺は削除しない）",
         },
     },
 )
-def delete_card(card: OwnedCard, db: DbSession, storage_settings: StorageSettings) -> None:
+def delete_card(
+    card: OwnedCard,
+    db: DbSession,
+    storage_settings: StorageSettings,
+    keep_unassigned: Annotated[
+        bool,
+        Query(
+            description=(
+                "参加者がこの名刺だけになる会話を、参加者なし（未割当）のまま残してよいか。"
+                "false のまま、そういう会話があると 409 を返す"
+            ),
+        ),
+    ] = False,
+) -> Response:
     """名刺を削除する。
 
     204 No Content を返す理由:
@@ -303,15 +330,45 @@ def delete_card(card: OwnedCard, db: DbSession, storage_settings: StorageSetting
         ここに届くのは「確認した直後に消えた」ごく短い時間の競合だけ。
 
     関連データの扱い:
-        今は cards を参照するテーブルが無いので、行を消すだけで済む。
-        会話記録（Issue #11）を追加したあとは、外部キーに
-        ON DELETE CASCADE を付けるか、先に会話記録を消すかを
-        そのときの Issue で決める。
+        名刺の画像・メモ・タグ・人物への所属は、名刺と一緒に消える。
+        会話記録は #67 から**消さない**（PART-12）。消えるのは参加関係だけで、
+        他の参加者が残っていれば、その名刺から同じ会話を開ける。
+
+    参加者がこの名刺だけの会話があるときに 409 を返す理由（PART-31）:
+        その会話は参加者が 0 人（未割当）になる。名刺を消すつもりだった人が
+        「会話も消えた」と誤解しないよう、どの会話が未割当になるかを返して
+        確認を求める。keep_unassigned=true を付けて送り直すと削除する。
+
+        JSONResponse を直接返す理由:
+            raise HTTPException(detail=...) だと本文が
+            {"detail": {...}} と 1 段深くなる。フロントの提案は
+            code・detail・conversation_ids が同じ階層にある形なので、
+            応答を自分で組み立てる。
+
+        戻り値の型を Response にしている理由:
+            204 は本文を持てないため、FastAPI は「本文を返す型」を
+            宣言した 204 のエンドポイントを起動時に拒む。
+            応答そのものを返す型にすると、FastAPI は本文の形を決めず、
+            こちらが組み立てた応答をそのまま返す。
     """
     # 画像を先に消してから行を消す（docs/specs/card-image.md IMG-06）。
     # 逆の順番で、行を消した後に画像の削除に失敗すると、誰からも見えない
     # 名刺画像（個人情報）が消す手段もなく残る。画像を先に消せば、失敗しても
     # 「画像なしの名刺」が残るだけで、もう一度削除すればよい（docs/11-card-image.md §7）
+    if not keep_unassigned:
+        # 画像を消す前に確かめる。先に画像を消すと、409 で「何も変更していない」と
+        # 言いながら画像だけ消えてしまう
+        unassigned = crud_participant.conversations_losing_last_participant(db, card.id)
+        if unassigned:
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "code": "last_participant",
+                    "detail": "参加者のいない会話として残しますか",
+                    "conversation_ids": list(unassigned),
+                },
+            )
+
     if card.image_key is not None:
         try:
             storage.delete_object(card.image_key, settings=storage_settings)
@@ -319,6 +376,7 @@ def delete_card(card: OwnedCard, db: DbSession, storage_settings: StorageSetting
             raise _storage_unavailable() from None
 
     crud_card.delete_card(db, card)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
