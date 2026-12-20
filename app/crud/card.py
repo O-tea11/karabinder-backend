@@ -62,7 +62,14 @@ def create_card(db: Session, payload: CardCreate, *, owner_id: int) -> Card:
         この関数の中で確定させる。複数の操作をまとめたい場合は、
         commit しない関数を別に用意する方針にする。
     """
-    card = Card(**payload.model_dump(), owner_id=owner_id)
+    # 名刺は必ずどれか 1 人に属するため、先に人物を 1 人作る（PSN-41）。
+    # create_person は commit しないので、人物と名刺は 1 つのトランザクションで
+    # 確定する。名刺の INSERT が失敗すれば人物も残らない。
+    # import を関数の中で書いている理由は delete_card と同じ（循環 import を避ける）
+    from app.crud.person import create_person
+
+    person = create_person(db, owner_id=owner_id)
+    card = Card(**payload.model_dump(), owner_id=owner_id, person_id=person.id)
     db.add(card)
     db.commit()
     db.refresh(card)
@@ -521,8 +528,32 @@ def delete_card(db: Session, card: Card) -> None:
         削除後のオブジェクトを返しても、DB にはもう存在しない。
         使い道のない値を返さないことで、呼び出し側が
         「消したものを参照してしまう」ことを防ぐ。
+
+    空になった人物も消す理由（PSN-42）:
+        名刺 0 枚の人物は存在しないことにしている（PSN-06）。
+        最後の 1 枚を消したあとに人物が残ると、開いても何も無い人物が
+        履歴の一覧に並び続ける。
+
+    途中で commit しない理由:
+        名刺の削除と人物の削除は 1 つのトランザクションで行う（PSN-36）。
+        間で確定すると、名刺 0 枚の人物が残る瞬間ができ、
+        そこで処理が落ちるとその状態のままになる。
+
+    import を関数の中で書いている理由:
+        app/crud/person.py はこのファイルから読み取り用の式
+        （_last_met_at_expression）を借りているため、ファイルの先頭で
+        import し返すと循環 import になる。呼ばれるのは実行時なので、
+        そのときには person.py の読み込みが終わっている。
+        「名刺 0 枚の人物は消す」という判断を 2 か所に書かないために、
+        所属の変更（move_card_to_person）と同じ関数を使う。
     """
+    from app.crud.person import delete_person_if_empty
+
+    person_id = card.person_id
     db.delete(card)
+    # 人物に残っている名刺を数える前に、この削除を DB に届ける
+    db.flush()
+    delete_person_if_empty(db, person_id)
     db.commit()
 
 

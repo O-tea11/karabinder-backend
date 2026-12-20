@@ -127,6 +127,21 @@ def card_not_found(card_id: int) -> HTTPException:
     )
 
 
+def person_not_found(person_id: int) -> HTTPException:
+    """「人物が見つからない」の 404 を組み立てる（PSN-24）。
+
+    card_not_found と同じ形にしている理由:
+        人物の履歴（GET /people/{person_id}）と所属の変更
+        （PATCH /cards/{card_id}/person）の両方から返す。
+        他のユーザーの人物でも、存在しない人物と同じ文面にする
+        （存在自体を知らせない。CARD-47 と同じ方針）。
+    """
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail=f"人物が見つかりません (id={person_id})",
+    )
+
+
 def get_owned_card(card_id: int, user: CurrentUser, db: DbSession) -> Card:
     """URL の card_id に対応する「ログイン中のユーザーの名刺」を返す。
 
