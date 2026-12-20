@@ -287,6 +287,37 @@ def test_card_detail_openapi_includes_conversations(auth_client: TestClient) -> 
     assert "conversations" not in schema["components"]["schemas"]["CardRead"]["properties"]
 
 
+def test_card_detail_loads_conversation_tags_in_one_extra_query(
+    auth_client: TestClient, card_id: int
+) -> None:
+    """会話記録に付いたタグの読み込みも 1 回の SELECT で済むこと（Issue #71）。
+
+    入れ子の selectinload にしている理由:
+        名刺の詳細は会話記録を入れ子で返し、その中にタグが入る（CTAG-15）。
+        selectinload(Card.conversations).selectinload(Conversation.tags) の
+        後ろ半分を外しても応答の中身は変わらない（遅延ロードで読めてしまう）ので、
+        会話記録の件数ぶんだけ SELECT が増えることを見ないと付け忘れに気づけない。
+
+    conversation_tags という語で絞る理由:
+        タグを読む SELECT は tags と conversation_tags を結合する。
+        名刺そのものを取る SELECT は conversation_tags に触れないので、
+        この語を含む SELECT を数えれば「タグを読んだ回数」になる。
+    """
+    for i in range(3):
+        conversation = _add(auth_client, card_id, met_at=f"2026-12-{i + 1:02d}T10:00:00+09:00")
+        attached = auth_client.post(
+            f"/conversations/{conversation['id']}/tags", json={"name": f"タグ{i}"}
+        )
+        assert attached.status_code == 201, attached.text
+
+    with count_selects() as statements:
+        body = auth_client.get(f"/cards/{card_id}").json()
+
+    assert [len(conversation["tags"]) for conversation in body["conversations"]] == [1, 1, 1]
+    tag_selects = [s for s in statements if "conversation_tags" in s.lower()]
+    assert len(tag_selects) == 1, f"会話記録のタグを読む SELECT が {len(tag_selects)} 本"
+
+
 def test_card_detail_loads_notes_in_one_extra_query(auth_client: TestClient, card_id: int) -> None:
     """メモの読み込みも 1 回の SELECT で済むこと（Issue #15）。
 

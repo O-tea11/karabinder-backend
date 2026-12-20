@@ -193,6 +193,24 @@ def test_conversation_list_includes_tags(auth_client: TestClient) -> None:
     assert [tag["name"] for tag in listed["tags"]] == ["二重入力"]
 
 
+def test_card_detail_includes_conversation_tags(auth_client: TestClient) -> None:
+    """名刺の詳細に入る会話記録にも、タグが入ること（CTAG-15、T-14）。
+
+    一覧（T-13）と別に確かめる理由:
+        名刺の詳細は会話記録を入れ子で返す（CardDetailRead.conversations は
+        ConversationSummaryRead）。読み込み方が一覧とは別の経路（app/crud/card.py の
+        get_card_detail）なので、片方だけ直したときに気づけるようにする。
+    """
+    card_id, conversation_id = _create_conversation(auth_client)
+    _attach(auth_client, conversation_id, "二重入力")
+
+    card = auth_client.get(f"/cards/{card_id}")
+
+    assert card.status_code == 200, card.text
+    [conversation] = card.json()["conversations"]
+    assert [tag["name"] for tag in conversation["tags"]] == ["二重入力"]
+
+
 def test_deleting_the_conversation_keeps_the_tag(auth_client: TestClient) -> None:
     """会話記録を削除しても、タグ自体は残ること（CTAG-05、T-12）。"""
     _card_id, conversation_id = _create_conversation(auth_client)
@@ -227,13 +245,28 @@ def test_other_users_conversation_is_404(auth_client: TestClient, client: TestCl
 
 
 def test_requires_login(auth_client: TestClient) -> None:
-    """未ログインは 401 を返すこと（T-09）。"""
+    """未ログインは、付けるときも外すときも 401 を返すこと（T-09）。
+
+    外す側も確かめる理由（セルフレビューで気づいた）:
+        付ける・外すは別のルータ関数で、それぞれが OwnedConversation を通して
+        ログイン中のユーザーを確かめている。片方だけ試すと、もう片方から
+        認証が外れても気づけない。
+    """
     _card_id, conversation_id = _create_conversation(auth_client)
+    tag = _attach(auth_client, conversation_id, "二重入力")
 
     attached = auth_client.post(
         f"/conversations/{conversation_id}/tags",
-        json={"name": "二重入力"},
+        json={"name": "重複データ"},
+        headers={"Authorization": ""},
+    )
+    detached = auth_client.delete(
+        f"/conversations/{conversation_id}/tags/{tag['id']}",
         headers={"Authorization": ""},
     )
 
     assert attached.status_code == 401, attached.text
+    assert detached.status_code == 401, detached.text
+    assert _conversation_tags(auth_client, conversation_id) == ["二重入力"], (
+        "401 のときは何も変わらない"
+    )
