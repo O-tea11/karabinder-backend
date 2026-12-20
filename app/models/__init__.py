@@ -26,6 +26,7 @@ from app.models.note import Note
 from app.models.pain_point import PainPoint
 from app.models.pain_point_cluster import PainPointCluster
 from app.models.person import Person
+from app.models.recording import Recording
 from app.models.tag import CardTag, ConversationTag, Tag
 from app.models.user import User
 
@@ -50,6 +51,7 @@ __all__ = [
     "PainPoint",
     "PainPointCluster",
     "Person",
+    "Recording",
     "Tag",
     "User",
 ]

@@ -252,6 +252,8 @@ def list_unassigned_conversations(
         .options(
             selectinload(Conversation.tags),
             selectinload(Conversation.participants),
+            # 録音も出力に入る（REC-38）。まとめて読まないと会話の件数だけ増える
+            selectinload(Conversation.recordings),
         )
         .where(Conversation.owner_id == owner_id, ~has_participant)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())

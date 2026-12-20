@@ -28,6 +28,7 @@ from redis.exceptions import RedisError
 
 from app.core import storage
 from app.core.config import get_settings
+from app.crud.recording import list_recordings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.workers.queue import enqueue
@@ -116,11 +117,26 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
         if conversation is None:
             logger.warning("会話記録が見つかりません: id=%s", conversation_id)
             return "会話記録が見つかりません"
-        if conversation.audio_key is None:
+
+        # 複数の録音（#69。REC-39）なら、位置の順にキーを集める。
+        # 旧方式（単一の録音）は 1 本だけのリストとして同じ道を通す
+        if conversation.recording_count > 0:
+            audio_keys = [recording.audio_key for recording in list_recordings(db, conversation_id)]
+            if len(audio_keys) < conversation.recording_count:
+                # そろう前に積まれた（#70 で扱う再試行など）。つないだ原文が
+                # 途中までになるので、ここでは何もしない
+                logger.warning(
+                    "録音がそろっていません: id=%s（%d/%d 本）",
+                    conversation_id,
+                    len(audio_keys),
+                    conversation.recording_count,
+                )
+                return "録音がそろっていません"
+        elif conversation.audio_key is not None:
+            audio_keys = [conversation.audio_key]
+        else:
             logger.warning("録音がありません: id=%s", conversation_id)
             return "録音がありません"
-
-        audio_key = conversation.audio_key
 
     # ストレージから取り出し、一時ファイルに書く。
     #
@@ -138,11 +154,25 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
     #   worker には依存関係が無い。ここで get_settings() を呼んで渡すことで、
     #   テストがこのモジュールの get_settings を差し替えれば
     #   テスト用のバケットに向けられる（route の dependency_overrides と同じ役割）
-    stored = storage.get_object(audio_key, settings=settings)
+    # 録音ごとに文字起こしして、位置の順につなぐ（REC-39）。
+    #
+    # 1 本にまとめてから渡さない理由:
+    #   m4a や mp3 はバイト列をつないでも 1 つの音声にならない（形式の箱が壊れる）。
+    #   変換の道具（ffmpeg）を増やすより、1 本ずつ文字起こししてから
+    #   文字をつなぐ方が、持ち込むものが少ない。
+    #
+    # 区切りに改行を入れる理由:
+    #   録音の切れ目は話の切れ目でもある。つなぎ目が文の途中に見えないようにする。
+    parts: list[str] = []
     with tempfile.TemporaryDirectory() as work_dir:
-        audio_path = Path(work_dir) / f"conversation-{conversation_id}{_SUFFIX}"
-        audio_path.write_bytes(stored.data)
-        text = _transcribe(audio_path)
+        for position, audio_key in enumerate(audio_keys, start=1):
+            stored = storage.get_object(audio_key, settings=settings)
+            audio_path = Path(work_dir) / f"conversation-{conversation_id}-{position}{_SUFFIX}"
+            audio_path.write_bytes(stored.data)
+            parts.append(_transcribe(audio_path))
+            # 文字起こしが済んだ音声は、次を読む前に消す（第三者の声を残さない。TRN-08）
+            audio_path.unlink()
+    text = "\n".join(part for part in parts if part)
 
     with SessionLocal() as db:
         # 読み直す理由:

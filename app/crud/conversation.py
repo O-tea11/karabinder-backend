@@ -87,6 +87,7 @@ def create_standalone_conversation(
         note=payload.note,
         transcript=payload.transcript,
         summary=payload.summary,
+        recording_count=payload.recording_count,
         owner_id=owner_id,
     )
     db.add(conversation)
@@ -121,11 +122,12 @@ def has_content_without_note(
         保存されている値だけを見ると、書き込んだあとには中身が残るのに
         409 で拒んでしまう。呼ぶ側が「この更新を適用したあとの値」を渡す。
 
-    録音の予定本数（recording_count）は 2 本目の PR で足し、そのときに加える。
+    録音の予定本数（recording_count）が 1 以上なら、まだ届いていなくても
+    「これから録音が来る会話」なので中身があると見る。
     """
     if conversation.participants:
         return True
-    if conversation.audio_key is not None:
+    if conversation.audio_key is not None or conversation.recording_count > 0:
         return True
     return bool(transcript) or bool(summary)
 
@@ -156,6 +158,8 @@ def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:
             selectinload(Conversation.tags),
             # 参加名刺は出力に入る（PART-34）。まとめて読まないと会話の件数だけ増える
             selectinload(Conversation.participants),
+            # 録音も出力に入る（REC-38）。まとめて読まないと会話の件数だけ増える
+            selectinload(Conversation.recordings),
         )
         .join(
             ConversationParticipant,
@@ -194,6 +198,8 @@ def get_conversation(db: Session, conversation_id: int, *, owner_id: int) -> Con
             selectinload(Conversation.tags),
             # 参加名刺は出力に入る（PART-34）。まとめて読まないと会話の件数だけ増える
             selectinload(Conversation.participants),
+            # 録音も出力に入る（REC-38）。まとめて読まないと会話の件数だけ増える
+            selectinload(Conversation.recordings),
         )
         .where(Conversation.id == conversation_id, Conversation.owner_id == owner_id)
     )

@@ -350,7 +350,8 @@ def test_openapi_contains_audio_endpoints(auth_client: TestClient) -> None:
     schema = auth_client.get("/openapi.json").json()
 
     upload = schema["paths"]["/conversations/{conversation_id}/audio"]["post"]
-    assert sorted(upload["responses"]) == ["200", "404", "413", "415", "422", "503"]
+    # 409 は #69 で足した（複数の録音を使う会話への単一録音の登録。REC-36）
+    assert sorted(upload["responses"]) == ["200", "404", "409", "413", "415", "422", "503"]
 
     download = schema["paths"]["/conversations/{conversation_id}/audio"]["get"]
     assert "audio/mp4" in download["responses"]["200"]["content"]
