@@ -131,14 +131,26 @@ class ConversationStandaloneCreate(ConversationBase):
         return value
 
     def has_content(self) -> bool:
-        """中身（参加名刺かメモ）があるかを返す（REC-22）。
+        """中身があるかを返す（REC-22）。
 
         route ではなくここに置く理由:
             「何をもって中身とするか」は入力の意味の話なので、スキーマ側に置く。
             録音の予定本数（recording_count）は 2 本目の PR で足し、
             そのときにこの判定に加える。
+
+        文字起こしと要約も数える理由（セルフレビューで気づいた）:
+            メモを消すときの判定（REC-08）は、文字起こしや要約があれば
+            「中身がある」と見る。作成のときだけ数えないと、
+            「文字起こしだけでは作れないのに、できてしまえば残せる」という
+            齟齬になる。入力スキーマは transcript と summary を受け付けるので、
+            同じ基準にそろえる。
         """
-        return bool(self.participant_card_ids) or bool(self.note)
+        return (
+            bool(self.participant_card_ids)
+            or bool(self.note)
+            or bool(self.transcript)
+            or bool(self.summary)
+        )
 
 
 class ConversationUpdate(BaseModel):

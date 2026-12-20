@@ -16,9 +16,11 @@
 from collections.abc import Sequence
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.crud import participant as crud_participant
+from app.crud.participant import CardVanishedError
 from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.conversation_participant import ConversationParticipant
@@ -73,29 +75,51 @@ def create_standalone_conversation(
 
     1 つのトランザクションで入れる理由:
         会話だけ作られて参加者が入らない状態を残さない。
+
+    IntegrityError を CardVanishedError に翻訳する理由（セルフレビューで気づいた）:
+        route が持ち主を確かめたあとに、別の端末がその名刺を削除していることがある。
+        外部キー違反をそのまま上げると 500 になるので、404 に翻訳させる（REC-23）。
+        巻き戻すので会話も作られない。#67 の set_participants と同じ扱い。
     """
     conversation = Conversation(
         met_at=payload.met_at,
         event_name=payload.event_name,
         note=payload.note,
+        transcript=payload.transcript,
+        summary=payload.summary,
         owner_id=owner_id,
     )
     db.add(conversation)
-    # 参加者の INSERT に会話の id が要るので、先に flush する
-    db.flush()
-    for card_id in sorted(set(payload.participant_card_ids)):
-        crud_participant.add_participant(db, conversation_id=conversation.id, card_id=card_id)
-    db.commit()
+    try:
+        # 参加者の INSERT に会話の id が要るので、先に flush する
+        db.flush()
+        for card_id in sorted(set(payload.participant_card_ids)):
+            crud_participant.add_participant(db, conversation_id=conversation.id, card_id=card_id)
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise CardVanishedError from error
     db.refresh(conversation)
     return conversation
 
 
-def has_content_without_note(db: Session, conversation: Conversation) -> bool:
+def has_content_without_note(
+    db: Session,
+    conversation: Conversation,
+    *,
+    transcript: str | None,
+    summary: str | None,
+) -> bool:
     """メモ以外に中身があるかを返す（REC-08）。
 
     何を中身と見るか:
         参加者・録音・文字起こし・要約のどれか。どれも無ければ、
         メモを消すと「開いても何も無い会話」になる。
+
+    transcript と summary を引数で受け取る理由（セルフレビューで気づいた）:
+        同じ PATCH で「文字起こしを足しながらメモを消す」ことができる。
+        保存されている値だけを見ると、書き込んだあとには中身が残るのに
+        409 で拒んでしまう。呼ぶ側が「この更新を適用したあとの値」を渡す。
 
     録音の予定本数（recording_count）は 2 本目の PR で足し、そのときに加える。
     """
@@ -103,7 +127,7 @@ def has_content_without_note(db: Session, conversation: Conversation) -> bool:
         return True
     if conversation.audio_key is not None:
         return True
-    return bool(conversation.transcript) or bool(conversation.summary)
+    return bool(transcript) or bool(summary)
 
 
 def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:

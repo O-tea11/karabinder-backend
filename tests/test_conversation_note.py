@@ -6,13 +6,16 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from unittest import mock
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.crud import participant as crud_participant
 from app.workers.tasks import summarize as summarize_task
 from tests.auth_helpers import LoggedInUser, log_in_new_user
 
@@ -302,3 +305,73 @@ def test_regenerating_the_summary_keeps_the_note(
     after = auth_client.get(f"/conversations/{created['id']}").json()
     assert after["summary"] == "- 在庫管理の仕組みを探している"
     assert after["note"] == "次回、資料を持参する。"
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_a_transcript_alone_is_enough_content(auth_client: TestClient) -> None:
+    """文字起こしだけでも会話を作れること（T-15・REC-22）。
+
+    メモを消すときの判定（REC-08）は文字起こしを「中身」と見るので、
+    作成のときだけ数えないと基準が食い違う。
+    """
+    response = auth_client.post(
+        "/conversations",
+        json={"met_at": MET_AT, "transcript": "本日はありがとうございました"},
+        headers=_key(),
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["transcript"] == "本日はありがとうございました"
+    assert response.json()["note"] is None
+
+
+def test_clearing_the_note_while_adding_a_transcript(auth_client: TestClient) -> None:
+    """同じ PATCH で文字起こしを足しながらメモを消せること（T-16・REC-08）。
+
+    保存されている値だけで判定していたときは、書き込んだあとには中身が残るのに
+    409 で拒まれ、文字起こしも保存されなかった（セルフレビューで気づいた）。
+    """
+    created = _create(auth_client, note="唯一の中身")
+
+    response = auth_client.patch(
+        f"/conversations/{created['id']}",
+        json={"note": None, "transcript": "本日はありがとうございました"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["note"] is None
+    assert response.json()["transcript"] == "本日はありがとうございました"
+
+
+def test_a_card_deleted_on_another_device_is_not_a_server_error(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """持ち主を確かめたあとに名刺が消えても、500 ではなく 404 になること（T-17・REC-23）。
+
+    再現の仕方は #67 の同名のテストと同じ（確認が通ったあとに削除を割り込ませる）。
+    #67 で PUT /participants について直した競合が、新しい作成の経路にも
+    あることに、セルフレビューで気づいた。
+    """
+    card_id = _card(auth_client, "山田太郎")
+    original = crud_participant.owned_card_ids
+
+    def owned_then_delete(*args: object, **kwargs: object) -> set[int]:
+        """持ち主の確認だけを通してから、その名刺を消す（別の端末の削除に相当）。"""
+        owned = original(*args, **kwargs)  # type: ignore[arg-type]
+        db_session.execute(text("DELETE FROM cards WHERE id = :card_id"), {"card_id": card_id})
+        db_session.flush()
+        return owned
+
+    with mock.patch.object(crud_participant, "owned_card_ids", owned_then_delete):
+        response = auth_client.post(
+            "/conversations",
+            json={"met_at": MET_AT, "participant_card_ids": [card_id]},
+            headers=_key(),
+        )
+
+    assert response.status_code == 404, response.text
+    assert "名刺が見つかりません" in response.json()["detail"]
+    # 会話は作られていない
+    assert auth_client.get("/conversations?unassigned=true").json() == []

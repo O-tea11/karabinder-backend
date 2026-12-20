@@ -50,6 +50,7 @@ from app.core.embeddings import has_summary_text
 from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
 from app.crud import participant as crud_participant
+from app.crud.participant import CardVanishedError
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.conversation import Conversation
@@ -188,7 +189,17 @@ def create_standalone_conversation(
         if missing:
             raise card_not_found(missing[0])
 
-    conversation = crud_conversation.create_standalone_conversation(db, payload, owner_id=user.id)
+    try:
+        conversation = crud_conversation.create_standalone_conversation(
+            db, payload, owner_id=user.id
+        )
+    except CardVanishedError as error:
+        # 持ち主を確かめたあとに、別の端末がその名刺を消していた（REC-23）。
+        # どの名刺が消えたかは外部キー違反からは分からないので、確かめ直す
+        vanished = sorted(
+            card_ids - crud_participant.owned_card_ids(db, card_ids, owner_id=user.id)
+        )
+        raise card_not_found(vanished[0] if vanished else sorted(card_ids)[0]) from error
     idempotency.complete(
         kind="conversation",
         resource_id=conversation.id,
@@ -267,10 +278,22 @@ def update_conversation(
     #   「note を省略した」と「note に null を送った」を区別する必要がある。
     #   省略ならメモは変わらないので、この判定は要らない（CONV-21）
     clearing_note = "note" in payload.model_fields_set and payload.note is None
+    # この更新を適用したあとの値で判定する理由（セルフレビューで気づいた）:
+    #   同じ PATCH で「文字起こしを足しながらメモを消す」ことができる。
+    #   保存されている値だけを見ると、書き込んだあとには中身が残るのに
+    #   409 で拒んでしまい、文字起こしも保存されない
+    sent = payload.model_fields_set
+    effective_transcript = payload.transcript if "transcript" in sent else conversation.transcript
+    effective_summary = payload.summary if "summary" in sent else conversation.summary
     if (
         clearing_note
         and conversation.note is not None
-        and not crud_conversation.has_content_without_note(db, conversation)
+        and not crud_conversation.has_content_without_note(
+            db,
+            conversation,
+            transcript=effective_transcript,
+            summary=effective_summary,
+        )
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
