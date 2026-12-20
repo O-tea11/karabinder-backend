@@ -34,7 +34,8 @@
 | [課題のグループの取得 API](./clusters-api.md) | #33 | レビュー待ち |
 | [人物と名刺の関連付け](./people.md) | #66 | レビュー待ち |
 | [会話の参加者](./conversation-participants.md) | #67 | レビュー待ち |
-| [再送による二重登録の防止（冪等キー）](./idempotency.md) | #68 | 作業中 |
+| [再送による二重登録の防止（冪等キー）](./idempotency.md) | #68 | レビュー待ち |
+| [会話ごとのメモと複数の録音](./conversation-notes-recordings.md) | #69 | 作業中 |
 
 ## 書き方
 
