@@ -16,6 +16,21 @@ from app.models.idempotency_key import IdempotencyKey
 # 30 日にしている理由は学習ドキュメント（端末が未送信のデータを持ち続ける上限）
 RETENTION = timedelta(days=30)
 
+# 「処理中」のまま放置された行を、やり直してよいと見なすまでの時間。
+#
+# 必要な理由（セルフレビューで気づいた）:
+#     キーを確保してから完了を記録するまでの間にプロセスが落ちると
+#     （再起動・強制終了など）、その行は completed_at が NULL のまま残る。
+#     期限（30 日）だけで判断すると、同じキーでの再送は 30 日間ずっと
+#     409 in_progress になり、利用者は新しいキーで送り直すしかなくなる
+#     （そして二重に登録される）。
+#
+# 5 分にしている理由:
+#     いちばん長いのは録音のアップロード（50 MB の保存とジョブの投入）で、
+#     実測では数秒〜十数秒。5 分あれば、動いている処理を横取りすることは
+#     まず無い。短くしすぎると、本当に処理中のものを 2 回実行しかねない。
+IN_PROGRESS_TIMEOUT = timedelta(minutes=5)
+
 
 class ClaimResult(StrEnum):
     """キーを確保しようとした結果（IDEM-11 の判定）。
@@ -41,6 +56,18 @@ class ClaimResult(StrEnum):
 def _expires_before() -> datetime:
     """この日時より前に受け付けた行は、無いものとして扱う（IDEM-21）。"""
     return datetime.now(UTC) - RETENTION
+
+
+def _is_stale(row: IdempotencyKey) -> bool:
+    """やり直してよい行か（期限切れ、または処理中のまま止まっている）。
+
+    2 つをまとめて見る理由:
+        どちらも「この行は無いものとして、初回として処理し直す」で扱いが同じ
+        （IDEM-21・IDEM-23）。
+    """
+    if row.created_at < _expires_before():
+        return True
+    return row.completed_at is None and row.created_at < datetime.now(UTC) - IN_PROGRESS_TIMEOUT
 
 
 def claim(
@@ -90,8 +117,8 @@ def claim(
         select(IdempotencyKey).where(IdempotencyKey.owner_id == owner_id, IdempotencyKey.key == key)
     ).one()
 
-    if existing.created_at < _expires_before():
-        # 期限切れ。消して入れ直し、初回として進める
+    if _is_stale(existing):
+        # 期限切れか、処理中のまま止まっている。消して入れ直し、初回として進める
         db.delete(existing)
         db.flush()
         db.add(

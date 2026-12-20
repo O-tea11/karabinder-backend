@@ -25,23 +25,32 @@ _SET_LIKE_FIELDS = frozenset({"participant_card_ids", "card_ids", "expected_card
 _CHUNK_SIZE = 1024 * 1024
 
 
-def is_valid_key(value: str) -> bool:
-    """キーが UUID の形をしているかを返す（IDEM-10）。
+def normalize_key(value: str) -> str | None:
+    """キーを UUID の標準の書き方に揃えて返す。UUID でなければ None（IDEM-10）。
 
     形を確かめる理由:
         端末 ID や会話 ID をそのまま使われると、別の操作が同じキーになり、
         「2 回目の登録が 1 回目の結果で上書きされる」ことが起きる。
         UUID に限ることで、操作ごとに新しく発行されたことをある程度期待できる。
 
+    確かめるだけでなく、書き直して返す理由（セルフレビューで気づいた）:
+        Python の UUID() は、同じ値をいくつもの書き方で受け付ける。
+            urn:uuid:12345678-1234-5678-1234-567812345678  （45 文字）
+            {12345678-1234-5678-1234-567812345678}         （38 文字）
+            12345678123456781234567812345678               （32 文字、ハイフン無し）
+        受け取った文字列をそのまま保存すると、36 文字の列（key）に入らず
+        500 になる。また、同じ UUID を違う書き方で送られたときに
+        「別のキー」と判定され、二重に登録されてしまう。
+        標準の書き方（ハイフン入り 36 文字）に揃えてから使う。
+
     UUID(value) を使う理由:
         自分で正規表現を書くより、標準ライブラリに判断させる方が確実。
         版（v4 など）までは確かめない。端末が何版を使うかはこちらで決められない。
     """
     try:
-        UUID(value)
+        return str(UUID(value))
     except ValueError:
-        return False
-    return True
+        return None
 
 
 def _canonical(value: Any) -> Any:

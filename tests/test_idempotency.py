@@ -370,3 +370,92 @@ def test_a_503_releases_the_key(auth_client: TestClient, db_session: Session) ->
 
     assert response.status_code == 503, response.text
     assert db_session.scalar(select(func.count()).select_from(IdempotencyKey)) == 0
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_other_spellings_of_the_same_uuid_are_the_same_key(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """UUID の別の書き方も受け付け、同じキーとして扱うこと（T-17・IDEM-10）。
+
+    Python の UUID() は urn:uuid: 付き（45 文字）や {} 付き（38 文字）も通すので、
+    そのまま 36 文字の列に入れると 500 になる（セルフレビューで気づいた）。
+    標準の書き方に揃えてから保存する。
+    """
+    plain = str(uuid4())
+    first = auth_client.post(
+        "/cards", json={"name": "山田太郎"}, headers={"Idempotency-Key": f"urn:uuid:{plain}"}
+    )
+    second = auth_client.post(
+        "/cards", json={"name": "山田太郎"}, headers={"Idempotency-Key": f"{{{plain}}}"}
+    )
+    third = auth_client.post(
+        "/cards", json={"name": "山田太郎"}, headers={"Idempotency-Key": plain}
+    )
+
+    assert first.status_code == 201, first.text
+    assert second.json()["id"] == first.json()["id"]
+    assert third.json()["id"] == first.json()["id"]
+    assert _card_count(db_session, name="山田太郎") == 1
+    # 保存されるのはハイフン入りの 36 文字
+    assert list(db_session.scalars(select(IdempotencyKey.key)).all()) == [plain]
+
+
+def test_a_stuck_in_progress_row_is_retried(auth_client: TestClient, db_session: Session) -> None:
+    """「処理中」のまま 5 分を過ぎた行は、初回として処理し直されること（T-18・IDEM-23）。
+
+    何を再現しているか:
+        キーを確保してから完了を記録するまでの間にプロセスが落ちると、
+        行が処理中のまま残る。期限（30 日）だけで判断していたときは、
+        同じキーでの再送が 30 日間ずっと 409 in_progress になっていた。
+    """
+    headers = _key()
+    created = auth_client.post("/cards", json={"name": "山田太郎"}, headers=headers)
+    assert created.status_code == 201, created.text
+    # 「確保したが完了していない」状態を、5 分より前に受け付けた形で作る
+    db_session.execute(
+        update(IdempotencyKey)
+        .where(IdempotencyKey.key == headers["Idempotency-Key"])
+        .values(
+            completed_at=None,
+            resource_id=None,
+            resource_kind=None,
+            response_status=None,
+            created_at=datetime.now(UTC) - timedelta(minutes=6),
+        )
+    )
+    db_session.commit()
+
+    response = auth_client.post("/cards", json={"name": "山田太郎"}, headers=headers)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] != created.json()["id"]
+
+
+def test_retry_after_is_exposed_to_browsers(auth_client: TestClient, db_session: Session) -> None:
+    """409 の Retry-After がブラウザから読めること（T-19・IDEM-14）。
+
+    ブラウザは既定で、安全な 6 つ以外のレスポンスヘッダを JavaScript に見せない。
+    Access-Control-Expose-Headers に載っていないと、待ち時間を読めない。
+    """
+    headers = _key()
+    auth_client.post("/cards", json={"name": "山田太郎"}, headers=headers)
+    db_session.execute(
+        update(IdempotencyKey)
+        .where(IdempotencyKey.key == headers["Idempotency-Key"])
+        .values(completed_at=None, resource_id=None, resource_kind=None, response_status=None)
+    )
+    db_session.commit()
+
+    response = auth_client.post(
+        "/cards",
+        json={"name": "山田太郎"},
+        headers={**headers, "Origin": "http://localhost:19006"},
+    )
+
+    assert response.status_code == 409, response.text
+    assert response.headers["Retry-After"] == "1"
+    exposed = response.headers["access-control-expose-headers"]
+    assert "Retry-After" in exposed

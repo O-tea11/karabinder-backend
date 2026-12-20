@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import CurrentUser
-from app.core.idempotency import is_valid_key, request_fingerprint
+from app.core.idempotency import normalize_key, request_fingerprint
 from app.crud import card as crud_card
 from app.crud import conversation as crud_conversation
 from app.crud import idempotency as crud_idempotency
@@ -167,7 +167,8 @@ async def get_idempotency_claim(
         yield IdempotencyClaim(db=db, owner_id=user.id, key=None)
         return
 
-    if not is_valid_key(idempotency_key):
+    key = normalize_key(idempotency_key)
+    if key is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Idempotency-Key は UUID の形で指定してください",
@@ -176,7 +177,7 @@ async def get_idempotency_claim(
     result, existing = crud_idempotency.claim(
         db,
         owner_id=user.id,
-        key=idempotency_key,
+        key=key,
         method=request.method,
         path=request.url.path,
         request_hash=await request_fingerprint(request),
@@ -202,7 +203,7 @@ async def get_idempotency_claim(
         assert existing is not None  # COMPLETED のときは必ず行がある
         raise IdempotencyResponse(_replay(db, existing, owner_id=user.id))
 
-    claim = IdempotencyClaim(db=db, owner_id=user.id, key=idempotency_key)
+    claim = IdempotencyClaim(db=db, owner_id=user.id, key=key)
     try:
         yield claim
     except Exception:

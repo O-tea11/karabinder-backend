@@ -51,6 +51,10 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # ブラウザは既定で、安全な 6 つ以外のレスポンスヘッダを JavaScript に見せない。
+        # Retry-After は再送の待ち時間（#68。IDEM-14）なので、クライアントが
+        # 読めないと仕様どおりに待てない（Expo Web から使う経路で効く）
+        expose_headers=["Retry-After"],
     )
 
     # 再送（#68）で「もう答えが決まっている」場合の応答を返すハンドラ。
