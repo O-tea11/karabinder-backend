@@ -128,7 +128,7 @@ def move_card_to_person(
     呼ぶ前に、route が名刺の持ち主（OwnedCard）と追加先の人物の存在
     （get_person）を確かめている（PSN-30 の ① と ②）。
 
-    with_for_update=True で読み直す理由（PSN-36）:
+    ロックしてから読み直す理由（PSN-36）:
         照合してから更新するまでの間に、他の端末が同じ名刺の所属を
         変えるかもしれない。行を読むと同時にロックすると、
         もう一方は「こちらが commit するまで待つ → 変わった値を読む →
@@ -137,6 +137,15 @@ def move_card_to_person(
         refresh を使うのは、ロックと同時にセッションの持つ値も
         DB の値に合わせるため。別の SELECT で読むと、セッションが古い値を
         持ったままになり、代入しても UPDATE が出ない場合がある。
+
+    FOR UPDATE ではなく FOR NO KEY UPDATE にしている理由:
+        FOR UPDATE にすると、この名刺に会話記録・メモ・タグを足す処理と
+        ぶつかる。行を足すとき、PostgreSQL は外部キーの確かめのために
+        cards の行へ FOR KEY SHARE のロックをかけ、これが FOR UPDATE と
+        ぶつかるため。FOR NO KEY UPDATE は「主キーは変えない」ことを
+        宣言するロックで、FOR KEY SHARE とはぶつからない。
+        所属の変更どうしはぶつかるので、照合には十分
+        （docs/24-pain-point-clusters.md §4 と同じ判断）。
 
     何も変えずに返す 2 つの場合:
         今の所属と同じ人物を指定した（PSN-32）… まとめ直す意味がない。
@@ -149,7 +158,7 @@ def move_card_to_person(
         取り直さないと応答で null になる（update_card と同じ。CARD-61）。
     """
     # 行をロックしつつ、DB の現在の所属に合わせる
-    db.refresh(card, with_for_update=True)
+    db.refresh(card, with_for_update={"key_share": True})
     current_person_id = card.person_id
 
     if current_person_id != expected_person_id:

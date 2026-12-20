@@ -8,12 +8,39 @@ Issue #66 の完了条件「同じ人物の名刺をまとめられる」「ま�
     解除する（split）… person_id に null を送り、新しい人物へ移す
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from tests.auth_helpers import LoggedInUser, log_in_new_user
+
+
+@contextmanager
+def count_selects() -> Iterator[list[str]]:
+    """この中で実行された SELECT 文を集める（tests/test_cards_last_met.py と同じ仕組み）。"""
+    statements: list[str] = []
+
+    def before_cursor_execute(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield statements
+    finally:
+        event.remove(Engine, "before_cursor_execute", before_cursor_execute)
 
 
 @pytest.fixture
@@ -351,3 +378,31 @@ def test_deleting_one_of_several_cards_keeps_the_person(auth_client: TestClient)
     assert person.status_code == 200, person.text
     assert [card["id"] for card in person.json()["cards"]] == [keep["id"]]
     assert _person_id_of(auth_client, keep["id"]) == person_id
+
+
+def test_the_card_row_is_locked_before_the_check(auth_client: TestClient) -> None:
+    """PSN-36: 照合の前に名刺の行をロックする。
+
+    SQL を見て確かめている理由:
+        1 スレッドのテストクライアントでは「同時に 2 つ送る」状況を作れず、
+        ロックの有無は振る舞いの差として現れない。ここだけは発行された
+        SQL を見て、照合の前に行を押さえていることを確かめる。
+
+    FOR UPDATE ではなく FOR NO KEY UPDATE である理由:
+        FOR UPDATE はこの名刺に会話記録・メモ・タグを足す処理（外部キーの
+        確かめで cards の行に FOR KEY SHARE をかける）とぶつかる。
+        所属の変更どうしは FOR NO KEY UPDATE でもぶつかるので、照合には足りる。
+    """
+    keep = _create_card(auth_client, "残る名刺")
+    moved = _create_card(auth_client, "移す名刺")
+
+    with count_selects() as statements:
+        response = _move(
+            auth_client, moved["id"], expected=moved["person_id"], to=keep["person_id"]
+        )
+
+    assert response.status_code == 200, response.text
+    locking = [sql for sql in statements if "FOR NO KEY UPDATE" in sql]
+    assert len(locking) == 1, f"行をロックする SELECT が 1 本ではない: {statements}"
+    assert "cards" in locking[0]
+    assert not [sql for sql in statements if "FOR UPDATE" in sql and "NO KEY" not in sql]
