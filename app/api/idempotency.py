@@ -193,7 +193,8 @@ async def get_idempotency_claim(
         raise IdempotencyResponse(
             _conflict(
                 "in_progress",
-                "同じ Idempotency-Key の処理中です（しばらく待ってから同じ内容で送り直してください）",
+                "同じ Idempotency-Key の処理中です"
+                "（しばらく待ってから同じ内容で送り直してください）",
                 retry_after=RETRY_AFTER_SECONDS,
             )
         )
