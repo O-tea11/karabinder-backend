@@ -227,8 +227,14 @@ def conversations_losing_last_participant(db: Session, card_id: int) -> Sequence
     return list(rows)
 
 
-def list_unassigned_conversations(db: Session, *, owner_id: int) -> Sequence[Conversation]:
-    """参加者が 1 人もいない会話を、新しい順に返す（PART-29）。
+def list_unassigned_conversations(
+    db: Session, *, owner_id: int, limit: int = 50, offset: int = 0
+) -> Sequence[Conversation]:
+    """参加者が 1 人もいない会話を、新しい順に返す（PART-29・REC-28）。
+
+    limit と offset を受け取る理由（REC-28）:
+        未割当の会話は、名刺を消すたびに増えうる。全部返すと応答の大きさに
+        上限が無くなるので、名刺の一覧（CARD-20〜）と同じ形で区切る。
 
     NOT EXISTS で書く理由:
         「参加者がいない」は、結合した結果が 0 行であることを確かめる条件。
@@ -249,5 +255,7 @@ def list_unassigned_conversations(db: Session, *, owner_id: int) -> Sequence[Con
         )
         .where(Conversation.owner_id == owner_id, ~has_participant)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())
+        .limit(limit)
+        .offset(offset)
     )
     return db.scalars(stmt).all()

@@ -21,6 +21,7 @@ card_id を入力に含めない理由:
 
 from collections.abc import Iterable
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import (
     AwareDatetime,
@@ -54,6 +55,17 @@ class ConversationBase(BaseModel):
         examples=["2026-12-08T10:30:00+09:00"],
     )
 
+    # 会話ごとのメモ（#69。docs/specs/conversation-notes-recordings.md REC-05）。
+    #
+    # 空白だけの入力を null にする理由（REC-07）:
+    #   画面の初期値のまま送られた「空のメモ」を内容として保存すると、
+    #   「メモを消すと何も無くなる会話」の判定（REC-08）が
+    #   「中身がある」側に倒れてしまう。
+    note: str | None = Field(
+        default=None,
+        description="会話ごとのメモ（利用者が手で書く。AI の要約とは別）",
+        examples=["次回、資料を持参する。"],
+    )
     event_name: str | None = Field(
         default=None,
         max_length=255,
@@ -69,6 +81,18 @@ class ConversationBase(BaseModel):
         description="要約（Phase 5 以降は自動で入る）",
     )
 
+    @field_validator("note")
+    @classmethod
+    def blank_note_is_none(cls, value: str | None) -> str | None:
+        """空文字・空白だけのメモを null として扱う（REC-07）。
+
+        str_strip_whitespace=True で前後の空白は落ちているので、
+        ここで見るのは「落とした結果が空になったか」だけ。
+        """
+        if value is not None and not value:
+            return None
+        return value
+
 
 class ConversationCreate(ConversationBase):
     """POST /cards/{card_id}/conversations で受け取る入力。
@@ -76,6 +100,45 @@ class ConversationCreate(ConversationBase):
     met_at だけが必須。録音を始めた時点では文字起こしも要約も無いため、
     「会った日時だけ記録しておき、後から埋める」使い方ができる（CONV-01）。
     """
+
+
+class ConversationStandaloneCreate(ConversationBase):
+    """POST /conversations で受け取る入力（#69。REC-20）。
+
+    ConversationCreate と分けている理由:
+        あちらは名刺の下（POST /cards/{card_id}/conversations）用で、
+        参加する名刺は URL が決める。こちらは名刺が無くても作れる形なので、
+        参加名刺を本文で受け取る。
+
+    参加名刺を空にできる理由（REC-22）:
+        「名刺をもらえなかった相手との会話」を、仮の名刺を作らずに残せるようにする。
+        ただし、参加名刺・メモ・録音の予定がすべて空だと中身が何も無い会話に
+        なるので、route が 422 にする（この検証は本文だけでは完結しない）。
+    """
+
+    participant_card_ids: list[Annotated[int, Field(ge=1)]] = Field(
+        default_factory=list,
+        description="参加する名刺の ID（順序は無視する。空でもよい）",
+        examples=[[7, 15]],
+    )
+
+    @field_validator("participant_card_ids")
+    @classmethod
+    def reject_duplicates(cls, value: list[int]) -> list[int]:
+        """同じ名刺 ID を 2 回含む配列を拒む（REC-24、PART-23 と同じ）。"""
+        if len(set(value)) != len(value):
+            raise ValueError("同じ名刺 ID が 2 回以上含まれています")
+        return value
+
+    def has_content(self) -> bool:
+        """中身（参加名刺かメモ）があるかを返す（REC-22）。
+
+        route ではなくここに置く理由:
+            「何をもって中身とするか」は入力の意味の話なので、スキーマ側に置く。
+            録音の予定本数（recording_count）は 2 本目の PR で足し、
+            そのときにこの判定に加える。
+        """
+        return bool(self.participant_card_ids) or bool(self.note)
 
 
 class ConversationUpdate(BaseModel):
@@ -98,9 +161,32 @@ class ConversationUpdate(BaseModel):
         description="会った日時。省略は可。null は不可（必須の項目なので消せない）",
         examples=["2026-12-08T10:30:00+09:00"],
     )
+    # 会話ごとのメモ（#69。docs/specs/conversation-notes-recordings.md REC-05）。
+    #
+    # 空白だけの入力を null にする理由（REC-07）:
+    #   画面の初期値のまま送られた「空のメモ」を内容として保存すると、
+    #   「メモを消すと何も無くなる会話」の判定（REC-08）が
+    #   「中身がある」側に倒れてしまう。
+    note: str | None = Field(
+        default=None,
+        description="会話ごとのメモ（利用者が手で書く。AI の要約とは別）",
+        examples=["次回、資料を持参する。"],
+    )
     event_name: str | None = Field(default=None, max_length=255, examples=["◯◯展示会"])
     transcript: str | None = Field(default=None)
     summary: str | None = Field(default=None)
+
+    @field_validator("note")
+    @classmethod
+    def blank_note_is_none(cls, value: str | None) -> str | None:
+        """空文字・空白だけのメモを null として扱う（REC-07）。
+
+        str_strip_whitespace=True で前後の空白は落ちているので、
+        ここで見るのは「落とした結果が空になったか」だけ。
+        """
+        if value is not None and not value:
+            return None
+        return value
 
     @field_validator("met_at")
     @classmethod
@@ -167,6 +253,11 @@ class ConversationSummaryRead(BaseModel):
     )
     met_at: datetime = Field(description="会った日時")
     event_name: str | None = Field(default=None, description="イベント名", examples=["◯◯展示会"])
+    note: str | None = Field(
+        default=None,
+        description="会話ごとのメモ（#69。利用者が手で書く。無ければ null）",
+        examples=["次回、資料を持参する。"],
+    )
     summary: str | None = Field(default=None, description="要約")
     # 要約から抜き出した、相手の課題（#27。docs/specs/pain-points.md PAIN-21）。
     #

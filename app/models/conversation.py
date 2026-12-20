@@ -91,6 +91,20 @@ class Conversation(Base):
     # （AUD-04）。
     audio_key: Mapped[str | None] = mapped_column(String(1024))
 
+    # 会話ごとのメモ（#69。docs/specs/conversation-notes-recordings.md REC-01）。
+    #
+    # 名刺のメモ（notes テーブル）と分けている理由:
+    #   名刺のメモは「その人について覚えておくこと」、会話のメモは
+    #   「その日に話したこと・次にすること」。混ぜると、名刺を開いたときに
+    #   どの日の話か分からないメモが並ぶ。
+    #
+    # テーブルではなく列にしている理由（REC-02）:
+    #   1 つの会話に対して 1 件でよい（名刺のメモのように何枚も書き足さない）。
+    #   必要になったらテーブルに分ける。
+    #
+    # Text にする理由は transcript と同じ（CONV-02）。長さを決められない
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+
     # 文字起こしの全文。任意（Phase 4 の時点では手入力・Phase 5 以降で自動生成）。
     # 要約だけでなく全文も残すのは、要約が取りこぼした細部を
     # 後から確認できるようにするため（要件の「生の文字起こしと要約の両方を保存」）

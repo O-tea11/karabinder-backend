@@ -38,7 +38,7 @@ from app.api.deps import (
     card_not_found,
     conversation_not_found,
 )
-from app.api.idempotency import Idempotency
+from app.api.idempotency import Idempotency, RequiredIdempotency
 from app.core import storage
 from app.core.conversation_audio import (
     MAX_AUDIO_BYTES,
@@ -49,12 +49,14 @@ from app.core.draft_message import draft_message
 from app.core.embeddings import has_summary_text
 from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
+from app.crud import participant as crud_participant
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.conversation import Conversation
 from app.schemas.conversation import (
     ConversationCreate,
     ConversationRead,
+    ConversationStandaloneCreate,
     ConversationSummaryRead,
     ConversationUpdate,
     with_card_context,
@@ -136,6 +138,65 @@ def create_conversation(
     return ConversationRead.model_validate(conversation)
 
 
+@router.post(
+    "/conversations",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": (
+                "participant_card_ids のいずれかの名刺が存在しない、または他のユーザーの名刺"
+                "（会話は作らない）"
+            ),
+        },
+    },
+)
+def create_standalone_conversation(
+    payload: ConversationStandaloneCreate,
+    user: CurrentUser,
+    db: DbSession,
+    idempotency: RequiredIdempotency,
+) -> ConversationRead:
+    """名刺にひもづけずに会話記録を作る（#69。REC-20）。
+
+    名刺が要らない理由:
+        名刺をもらえなかった相手との会話も残したい。仮の名刺や架空の氏名を
+        作ると、名刺の一覧に「実在しない人」が並ぶ（REC-20 の提案より）。
+
+    POST /cards/{card_id}/conversations を残す理由（REC-27）:
+        名刺 1 枚だけが参加する会話は、そちらの方が送る項目が少ない。
+        画面の作りを変えずに済むので、近道として残す。
+
+    Idempotency-Key を必須にする理由（REC-21）:
+        この API を使うのは新しいアプリだけなので、旧いアプリのために
+        「キー無しでも受け付ける」necessity が無い。
+        通信が切れたときに会話が 2 件できるのを、最初から防ぐ。
+
+    中身が何も無い会話を 422 にする理由（REC-22）:
+        参加名刺もメモも無い会話は、開いても何も無い。
+        作れてしまうと、未割当の一覧に空の会話が並ぶ。
+    """
+    if not payload.has_content():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="参加する名刺かメモのどちらかを指定してください",
+        )
+
+    card_ids = set(payload.participant_card_ids)
+    if card_ids:
+        owned = crud_participant.owned_card_ids(db, card_ids, owner_id=user.id)
+        missing = sorted(card_ids - owned)
+        if missing:
+            raise card_not_found(missing[0])
+
+    conversation = crud_conversation.create_standalone_conversation(db, payload, owner_id=user.id)
+    idempotency.complete(
+        kind="conversation",
+        resource_id=conversation.id,
+        response_status=status.HTTP_201_CREATED,
+    )
+    return ConversationRead.model_validate(conversation)
+
+
 @router.get("/cards/{card_id}/conversations", responses=_CARD_NOT_FOUND)
 def list_conversations(card: OwnedCard, db: DbSession) -> list[ConversationSummaryRead]:
     """名刺の会話記録を新しい順に取得する。文字起こしは含まない。
@@ -188,6 +249,11 @@ def update_conversation(
     送った項目だけが変わる（PATCH の意味）。文字起こしや要約を
     後から埋める使い方を想定している。
 
+    メモを消すと中身が何も無くなる場合に 409 を返す理由（#69。REC-08）:
+        参加者も録音も文字起こしも要約も無い会話からメモを消すと、
+        開いても何も無い会話が未割当の一覧に残る。
+        「消すより先に会話ごと削除してほしい」ので、409 で止める。
+
     StaleDataError を 404 にする理由:
         取得してから UPDATE するまでの間に、他の人が同じ記録
         （または名刺）を削除した場合、UPDATE 文が 0 行に一致して
@@ -197,6 +263,20 @@ def update_conversation(
         （名刺と同じ。docs/05-phase3-cards-crud.md 6.4）。
     """
     # 書き換える前の要約。ベクトルを作り直すかどうかを決めるのに使う（EMB-10・EMB-11）
+    # model_fields_set を見る理由:
+    #   「note を省略した」と「note に null を送った」を区別する必要がある。
+    #   省略ならメモは変わらないので、この判定は要らない（CONV-21）
+    clearing_note = "note" in payload.model_fields_set and payload.note is None
+    if (
+        clearing_note
+        and conversation.note is not None
+        and not crud_conversation.has_content_without_note(db, conversation)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="このメモを消すと会話に何も残りません（会話ごと削除してください）",
+        )
+
     previous_summary = conversation.summary
     try:
         updated = crud_conversation.update_conversation(db, conversation, payload)

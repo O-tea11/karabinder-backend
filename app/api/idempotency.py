@@ -133,21 +133,14 @@ class IdempotencyClaim:
         crud_idempotency.release(self.db, owner_id=self.owner_id, key=self.key)
 
 
-async def get_idempotency_claim(
+async def _prepare_claim(
     request: Request,
     user: CurrentUser,
     db: DbSession,
-    idempotency_key: Annotated[
-        str | None,
-        Header(
-            alias="Idempotency-Key",
-            description=(
-                "端末が操作ごとに発行する UUID。通信が切れて送り直すときは同じ値を使う。"
-                "省略すると毎回新しく登録される（二重登録は防げない）"
-            ),
-        ),
-    ] = None,
-) -> AsyncIterator[IdempotencyClaim]:
+    idempotency_key: str | None,
+    *,
+    required: bool,
+) -> IdempotencyClaim:
     """キーを確保し、再送なら初回の結果を返す（IDEM-10〜IDEM-18）。
 
     判定の順番:
@@ -164,8 +157,14 @@ async def get_idempotency_claim(
         「処理中」になり、二度と登録できなくなる。
     """
     if idempotency_key is None:
-        yield IdempotencyClaim(db=db, owner_id=user.id, key=None)
-        return
+        if required:
+            # 新しく作った API ではキーを必須にする（IDEM-03）。
+            # 旧いアプリが使う経路が無いので、「防げないまま受け付ける」必要がない
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Idempotency-Key ヘッダー（UUID）を付けてください",
+            )
+        return IdempotencyClaim(db=db, owner_id=user.id, key=None)
 
     key = normalize_key(idempotency_key)
     if key is None:
@@ -203,12 +202,7 @@ async def get_idempotency_claim(
         assert existing is not None  # COMPLETED のときは必ず行がある
         raise IdempotencyResponse(_replay(db, existing, owner_id=user.id))
 
-    claim = IdempotencyClaim(db=db, owner_id=user.id, key=key)
-    try:
-        yield claim
-    except Exception:
-        claim.release()
-        raise
+    return IdempotencyClaim(db=db, owner_id=user.id, key=key)
 
 
 def _replay(db: Session, existing: Any, *, owner_id: int) -> JSONResponse:
@@ -237,5 +231,68 @@ def _replay(db: Session, existing: Any, *, owner_id: int) -> JSONResponse:
     )
 
 
+async def get_idempotency_claim(
+    request: Request,
+    user: CurrentUser,
+    db: DbSession,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            description=(
+                "端末が操作ごとに発行する UUID。通信が切れて送り直すときは同じ値を使う。"
+                "省略すると毎回新しく登録される（二重登録は防げない）"
+            ),
+        ),
+    ] = None,
+) -> AsyncIterator[IdempotencyClaim]:
+    """キーが任意のエンドポイント用（既にある 5 本。IDEM-02）。
+
+    後始末（release）をここに書き、_prepare_claim に任せていない理由:
+        async for で別の非同期ジェネレータに委譲すると、route の例外が
+        委譲先の yield には伝わらない（委譲先は GeneratorExit で閉じられるだけ）。
+        つまり、確保したキーを手放す except が動かない。
+        テスト（test_a_503_releases_the_key）がこれを検出した。
+    """
+    claim = await _prepare_claim(request, user, db, idempotency_key, required=False)
+    try:
+        yield claim
+    except Exception:
+        claim.release()
+        raise
+
+
+async def get_required_idempotency_claim(
+    request: Request,
+    user: CurrentUser,
+    db: DbSession,
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            description="端末が操作ごとに発行する UUID（必須）。送り直すときは同じ値を使う",
+        ),
+    ] = None,
+) -> AsyncIterator[IdempotencyClaim]:
+    """キーが必須のエンドポイント用（#69・#70 で作る API。IDEM-03）。
+
+    任意版と分けている理由:
+        必須かどうかは OpenAPI にも出したい情報で、route 側で
+        「無ければ 422」と書くと、どのエンドポイントが必須なのかが
+        ルータ関数を読まないと分からなくなる。
+
+    後始末を書き写している理由は get_idempotency_claim と同じ。
+    """
+    claim = await _prepare_claim(request, user, db, idempotency_key, required=True)
+    try:
+        yield claim
+    except Exception:
+        claim.release()
+        raise
+
+
 Idempotency = Annotated[IdempotencyClaim, Depends(get_idempotency_claim)]
-"""route の引数に書くための別名（OwnedCard などと同じ書き方）。"""
+"""route の引数に書くための別名（OwnedCard などと同じ書き方）。キーは任意。"""
+
+RequiredIdempotency = Annotated[IdempotencyClaim, Depends(get_required_idempotency_claim)]
+"""キーを必須にするエンドポイント用の別名（IDEM-03）。"""
