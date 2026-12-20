@@ -17,9 +17,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Path, status
 
-from app.api.deps import CurrentUser, OwnedCard, person_not_found
+from app.api.deps import CurrentUser, OwnedCard, card_not_found, person_not_found
 from app.crud import person as crud_person
-from app.crud.person import PersonMismatchError
+from app.crud.person import CardVanishedError, PersonMismatchError, PersonVanishedError
 from app.db.session import DbSession
 from app.schemas.card import CardRead
 from app.schemas.person import CardPersonUpdate, PersonRead
@@ -131,6 +131,14 @@ def update_card_person(
             expected_person_id=payload.expected_person_id,
             person_id=payload.person_id,
         )
+    except CardVanishedError as error:
+        # 名刺を読んだあとに、別の端末がその名刺を消していた
+        raise card_not_found(card.id) from error
+    except PersonVanishedError as error:
+        # 追加先の人物を確かめたあとに、別の端末がその人物を空にして消していた。
+        # payload.person_id は None ではない（None では送出されない）
+        assert payload.person_id is not None
+        raise person_not_found(payload.person_id) from error
     except PersonMismatchError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

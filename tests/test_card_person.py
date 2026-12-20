@@ -403,6 +403,47 @@ def test_the_card_row_is_locked_before_the_check(auth_client: TestClient) -> Non
 
     assert response.status_code == 200, response.text
     locking = [sql for sql in statements if "FOR NO KEY UPDATE" in sql]
-    assert len(locking) == 1, f"行をロックする SELECT が 1 本ではない: {statements}"
-    assert "cards" in locking[0]
-    assert not [sql for sql in statements if "FOR UPDATE" in sql and "NO KEY" not in sql]
+    assert len(locking) == 1, f"名刺の行をロックする SELECT が 1 本ではない: {statements}"
+    assert "FROM cards" in locking[0]
+    # 名刺の行は FOR UPDATE では押さえない（会話記録・メモ・タグの追加とぶつかるため）
+    assert not [
+        sql
+        for sql in statements
+        if "FROM cards" in sql and "FOR UPDATE" in sql and "NO KEY" not in sql
+    ]
+
+
+def test_the_people_rows_are_locked_before_counting(auth_client: TestClient) -> None:
+    """PSN-36: 「人物に名刺が残っているか」を数える前に、人物の行もロックする。
+
+    名刺の行だけをロックしても足りない理由:
+        ロックされるのは「同じ名刺を同時に動かす」場合だけで、
+        「同じ人物を、別々の名刺から同時に触る」場合は直列にならない。
+        片方が「残り 0 枚」と数えている最中に、もう片方が名刺を入れてくると、
+        入ってきた名刺が人物ごと巻き添えで消える
+        （tests/test_card_person_concurrency.py で実際に起きることを確かめている）。
+
+    SQL を見て確かめている理由は test_the_card_row_is_locked_before_the_check と同じ。
+    """
+    keep = _create_card(auth_client, "残る名刺")
+    moved = _create_card(auth_client, "移す名刺")
+
+    with count_selects() as statements:
+        response = _move(
+            auth_client, moved["id"], expected=moved["person_id"], to=keep["person_id"]
+        )
+
+    assert response.status_code == 200, response.text
+    locked_before_counting = 0
+    for sql in statements:
+        if "count(*)" in sql and "FROM cards" in sql:
+            break
+        if "FROM people" in sql and "FOR UPDATE" in sql:
+            locked_before_counting += 1
+    else:  # pragma: no cover - 数えていないなら、この分岐自体が異常
+        raise AssertionError(f"残りを数える SELECT が発行されていない: {statements}")
+
+    # 移動元（残りを数える相手）と移動先（数えている間に消されないようにする相手）
+    assert locked_before_counting >= 2, (
+        f"残りを数える前に人物の行をロックしていない（{locked_before_counting} 本）: {statements}"
+    )

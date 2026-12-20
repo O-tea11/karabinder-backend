@@ -1,6 +1,9 @@
 """人物（people）の DB 操作。仕様は docs/specs/people.md。"""
 
+from collections.abc import Iterable
+
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session, selectinload, with_expression
 
 from app.crud.card import _last_met_at_expression
@@ -93,8 +96,63 @@ class PersonMismatchError(Exception):
     """
 
 
+class CardVanishedError(Exception):
+    """所属を変えようとした名刺が、その間に別の端末で削除されたことを表す。
+
+    route が 404 に変換する（PSN-30 の ①）。
+    「スマホで消して、タブレットでまとめる」は普通に起きる順番なので、
+    500 ではなく「名刺が見つかりません」を返す。
+    """
+
+
+class PersonVanishedError(Exception):
+    """追加先の人物が、route が存在を確かめたあとに消えたことを表す。
+
+    route が 404 に変換する（PSN-24 と同じ文面）。
+    相手の最後の名刺が別の端末で消されると、その人物も消える（PSN-42）。
+    """
+
+
+def _lock_people(db: Session, person_ids: Iterable[int]) -> set[int]:
+    """人物の行を FOR UPDATE でロックし、実在した ID を返す（PSN-36）。
+
+    人物の行までロックする理由:
+        名刺の行だけをロックしても、直列になるのは「同じ名刺を同時に動かす」
+        場合だけ。「同じ人物を、別々の名刺から同時に触る」場合は直列にならず、
+        片方が「残り 0 枚」と数えている最中に、もう片方が名刺を入れてくる。
+        入ってきた名刺の UPDATE は外部キーの確かめで人物の行に FOR KEY SHARE を
+        かけるので、人物を FOR UPDATE で押さえておけば、数える前に待たされる。
+
+    FOR NO KEY UPDATE ではなく FOR UPDATE にする理由:
+        名刺の UPDATE がかける FOR KEY SHARE と「ぶつかってほしい」ロックなので、
+        ぶつからない FOR NO KEY UPDATE では意味がない（名刺の行のロックとは逆）。
+
+    ID の昇順に 1 行ずつロックする理由:
+        2 人を同時にロックする操作が交差したとき（A が P→Q、B が Q→P）、
+        順番がばらばらだとお互いの相手を待ち合ってデッドロックになる。
+        どの呼び出しも同じ順番で取れば、待つのは必ず片方だけになる。
+        IN と ORDER BY を 1 本の SELECT に書くと、ロックを取る順番が
+        実行計画しだいになるため、1 行ずつ分けて発行する。
+
+    戻り値:
+        ロックできた人物の ID。消えていた人物はここに入らない
+        （呼び出し側が 404 に翻訳する）。
+    """
+    locked: set[int] = set()
+    for person_id in sorted(set(person_ids)):
+        found = db.scalar(select(Person.id).where(Person.id == person_id).with_for_update())
+        if found is not None:
+            locked.add(found)
+    return locked
+
+
 def delete_person_if_empty(db: Session, person_id: int) -> bool:
     """名刺が 1 枚も残っていない人物を削除する（PSN-06・PSN-35・PSN-42）。削除したら True。
+
+    数える前に人物の行をロックする理由:
+        _lock_people のとおり。ロックが無いと、同時に名刺が入ってきたときに
+        「0 枚」と数えて人物を消してしまい、cards.person_id の
+        ON DELETE CASCADE で入ってきた名刺が会話記録ごと消える。
 
     commit しない理由:
         所属の変更も名刺の削除も、「名刺を動かす／消す」と
@@ -112,6 +170,9 @@ def delete_person_if_empty(db: Session, person_id: int) -> bool:
         名刺の person_id の変更が DB に届いていないと、
         古い所属のまま数えてしまう。
     """
+    if not _lock_people(db, [person_id]):
+        # 別の端末が先に消していた。消す対象が無いだけなので何もしない
+        return False
     remaining = db.scalar(select(func.count()).select_from(Card).where(Card.person_id == person_id))
     if remaining:
         return False
@@ -157,8 +218,16 @@ def move_card_to_person(
         last_met_at は問い合わせのときに計算する項目なので、
         取り直さないと応答で null になる（update_card と同じ。CARD-61）。
     """
-    # 行をロックしつつ、DB の現在の所属に合わせる
-    db.refresh(card, with_for_update={"key_share": True})
+    # 名刺の行をロックしつつ、DB の現在の所属に合わせる。
+    # route が名刺を読んでからここに来るまでの間に、別の端末がその名刺を
+    # 消していることがある。その場合 refresh は行を見つけられず例外になるので、
+    # 500 にせず「名刺が無い」として route に 404 を返させる（PSN-30 の ①）
+    try:
+        db.refresh(card, with_for_update={"key_share": True})
+    except InvalidRequestError as error:
+        db.rollback()
+        raise CardVanishedError from error
+
     current_person_id = card.person_id
 
     if current_person_id != expected_person_id:
@@ -169,6 +238,17 @@ def move_card_to_person(
     if person_id == current_person_id:
         db.commit()  # PSN-32
         return card
+
+    # 人物の行も押さえる。移動元は「残りを数える」ために、移動先は
+    # 「数えている間に消されない」ために要る（_lock_people）。
+    # 新しく作る人物（person_id が None）は、まだ誰も触れないのでロック不要
+    affected = {current_person_id} if person_id is None else {current_person_id, person_id}
+    locked = _lock_people(db, affected)
+    if person_id is not None and person_id not in locked:
+        # route が存在を確かめたあとに、別の端末が追加先の人物を空にして消した。
+        # このまま更新すると外部キー違反で 500 になるため、404 に翻訳させる
+        db.rollback()
+        raise PersonVanishedError
 
     if person_id is None:
         remaining = db.scalar(
