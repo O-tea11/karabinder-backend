@@ -24,11 +24,11 @@ def create_person(db: Session, *, owner_id: int) -> Person:
         flush で INSERT だけを先に実行し、DB が採番した id を受け取る
         （commit とは違い、トランザクションは開いたまま）。
 
-    app/crud/card.py の create_card がこの関数を呼ばない理由:
-        card.py は他の crud を import しない基点にしてあり（このファイルも
-        pain_point_cluster.py も、読み取り用の式を card.py から借りている）、
-        逆向きの import を足すと循環 import になる。create_card は同じ 3 行を
-        自分で書いている。
+    app/crud/card.py の create_card がこの関数を「関数の中で import して」呼ぶ理由:
+        このファイルは card.py から読み取り用の式（_last_met_at_expression）を
+        借りているため、card.py の先頭で person.py を import し返すと
+        循環 import になる。呼ばれるのは実行時なので、関数の中で import すれば
+        同じ処理を 2 か所に書かずに済む。
     """
     person = Person(owner_id=owner_id)
     db.add(person)

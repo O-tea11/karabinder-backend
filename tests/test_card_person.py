@@ -317,3 +317,37 @@ def test_patch_card_person_is_in_openapi(client: TestClient) -> None:
     body = schema["components"]["schemas"]["CardPersonUpdate"]
     assert set(body["required"]) == {"expected_person_id", "person_id"}
     assert body["additionalProperties"] is False
+
+
+# ================================================================ 名刺の削除（PSN-42）
+
+
+def test_deleting_the_last_card_deletes_the_person(auth_client: TestClient) -> None:
+    """PSN-42: 最後の 1 枚を消すと人物も消え、その person_id は 404 になる。
+
+    名刺 0 枚の人物を残すと、履歴の画面を開いても何も無い人物が
+    一覧に並び続ける（PSN-06）。
+    """
+    card = _create_card(auth_client, "見本太郎")
+    person_id = card["person_id"]
+
+    assert auth_client.delete(f"/cards/{card['id']}").status_code == 204
+
+    response = auth_client.get(f"/people/{person_id}")
+    assert response.status_code == 404
+    assert response.json() == {"detail": f"人物が見つかりません (id={person_id})"}
+
+
+def test_deleting_one_of_several_cards_keeps_the_person(auth_client: TestClient) -> None:
+    """PSN-42: 名刺が残る人物は消さない。残った名刺の所属も変わらない。"""
+    keep = _create_card(auth_client, "残る名刺")
+    removed = _create_card(auth_client, "消す名刺")
+    person_id = keep["person_id"]
+    _move(auth_client, removed["id"], expected=removed["person_id"], to=person_id)
+
+    assert auth_client.delete(f"/cards/{removed['id']}").status_code == 204
+
+    person = auth_client.get(f"/people/{person_id}")
+    assert person.status_code == 200, person.text
+    assert [card["id"] for card in person.json()["cards"]] == [keep["id"]]
+    assert _person_id_of(auth_client, keep["id"]) == person_id
