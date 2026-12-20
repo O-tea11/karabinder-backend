@@ -12,6 +12,7 @@ from app.db.base import Base
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
     from app.models.note import Note
+    from app.models.person import Person
     from app.models.tag import CardTag, Tag
 
 
@@ -49,6 +50,24 @@ class Card(Base):
     #   自動ではインデックスを作らない（§6.1）
     owner_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+    )
+
+    # 所属する人物（docs/specs/people.md PSN-11）。名刺は必ずどれか 1 人に属する。
+    #
+    # ondelete="CASCADE" にしている理由:
+    #   ユーザーを消すと users→people と users→cards の 2 つのカスケードが
+    #   同時に発火する。RESTRICT にすると、people が先に消える経路で
+    #   「まだ名刺から参照されている」と判断されて削除が失敗しうる。
+    #   発火の順番に依存しないよう、人物の削除でも名刺が消える向きにしておく
+    #   （詳細は docs/26-people.md）。
+    #   なお、空になった人物を消すときは先に名刺を別の人物へ移してあるため、
+    #   この CASCADE で名刺が巻き添えになることはない（PSN-35）。
+    #
+    # index=True: 人物の履歴（GET /people/{person_id}）は毎回この列で絞り込むため。
+    #   PostgreSQL は外部キーの列に自動ではインデックスを作らない
+    person_id: Mapped[int] = mapped_column(
+        ForeignKey("people.id", ondelete="CASCADE"),
         index=True,
     )
 
@@ -217,6 +236,13 @@ class Card(Base):
     #   （passive_deletes は viewonly と併用できない。削除は DB の
     #    ON DELETE CASCADE に任せるので、こちらでは何もしない）
     tag_links: Mapped[list["CardTag"]] = relationship(viewonly=True)
+
+    # 所属する人物（PSN-11）。
+    #
+    # 1 枚の名刺から人物を辿るための関係。所属を変える処理（PSN-28〜）は
+    # person_id の列を書き換え、この関係は読むためだけに使う。
+    # 文字列で書いているのは、Person がこのファイルを import しているため
+    person: Mapped["Person"] = relationship(back_populates="cards")
 
     def __repr__(self) -> str:
         """デバッグ時に中身が分かるようにする（print やログで使う）。"""
