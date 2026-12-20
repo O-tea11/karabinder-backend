@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, selectinload, with_expression
 from app.crud.card import _card_list_order, _last_met_at_expression
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.conversation_participant import ConversationParticipant
 from app.models.pain_point import PainPoint
 from app.models.pain_point_cluster import PainPointCluster
 
@@ -52,7 +53,9 @@ def list_clusters(db: Session, *, owner_id: int) -> list[ClusterSummary]:
         名刺や会話記録を消すと、課題の行ごと消える（ON DELETE CASCADE）。
         数を保存していると、作り直しのジョブが動くまで消えた人が数に残る。
     """
-    card_count = func.count(func.distinct(Conversation.card_id))
+    # 参加者ごとに 1 枚と数える（PART-44）。複数人の会話から出た課題は、
+    # 参加していた名刺の枚数ぶん「その課題を話した相手」がいることになる
+    card_count = func.count(func.distinct(ConversationParticipant.card_id))
     rows = db.execute(
         select(
             PainPointCluster.id,
@@ -62,6 +65,10 @@ def list_clusters(db: Session, *, owner_id: int) -> list[ClusterSummary]:
         )
         .join(PainPoint, PainPoint.cluster_id == PainPointCluster.id)
         .join(Conversation, Conversation.id == PainPoint.conversation_id)
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
         .where(PainPointCluster.owner_id == owner_id)
         .group_by(PainPointCluster.id)
         # 1 枚以下になったものは「似た相手のグループ」ではないので、作り直しまで出さない
@@ -101,8 +108,17 @@ def list_cluster_members(db: Session, cluster: PainPointCluster) -> list[Cluster
         そろえ、最近聞いた課題が先に来るようにする。同じ会話記録の中では抜き出した順（position）。
     """
     pain_points = db.execute(
-        select(PainPoint.id, PainPoint.text, PainPoint.conversation_id, Conversation.card_id)
+        select(
+            PainPoint.id,
+            PainPoint.text,
+            PainPoint.conversation_id,
+            ConversationParticipant.card_id,
+        )
         .join(Conversation, Conversation.id == PainPoint.conversation_id)
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
         .where(PainPoint.cluster_id == cluster.id)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc(), PainPoint.position)
     ).all()

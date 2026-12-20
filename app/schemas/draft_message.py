@@ -24,6 +24,22 @@ class DraftMessageCreate(BaseModel):
         examples=["thanks"],
     )
 
+    # 宛先の名刺（#67。docs/specs/conversation-participants.md PART-39・PART-40）。
+    #
+    # 省略可にしている理由:
+    #   参加者が 1 人の会話では選ぶ余地が無く、毎回送らせる意味がない。
+    #   参加者が 2 人以上のときだけ必須とし、省略されたら route が 422 を返す
+    #   （「参加者が何人か」は本文の検証では分からないため、Pydantic では表せない）。
+    recipient_card_id: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "宛先にする参加者の名刺 ID。参加者が 2 人以上いる場合は必須。"
+            "1 人のときは省略するとその名刺が宛先になる"
+        ),
+        examples=[23],
+    )
+
 
 class DraftMessageRead(BaseModel):
     """API が返す文面（MSG-06）。

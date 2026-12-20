@@ -169,28 +169,32 @@ class Card(Base):
     #   問い合わせが増える（N+1）。50 件の一覧で 51 回になる。
     last_met_at: Mapped[datetime | None] = query_expression()
 
-    # この名刺にひもづく会話記録。
+    # この名刺が参加している会話記録（#67。PART-15・PART-16）。
     #
-    # Mapped[list["Conversation"]] で「1 対多」になる。
+    # Mapped[list["Conversation"]] と secondary で「多対多」になる。
     # 文字列で書いているのは、Conversation がこのファイルを import しているため
     # （実体で書くと循環 import になる。SQLAlchemy は文字列を後から解決する）。
     #
-    # cascade と passive_deletes の組み合わせ:
-    #   DB 側に ON DELETE CASCADE を付けてあるので、名刺の削除で会話記録も消える。
-    #   passive_deletes=True は「DB に任せる」指定で、これが無いと
-    #   SQLAlchemy は子を全件 SELECT してから 1 行ずつ DELETE を発行する
-    #   （会話記録が 100 件あれば 101 回の往復になる）。
-    #   delete-orphan は「card.conversations から外した記録は消す」指定。
-    #   Python 側で関係を切ったときの扱いで、DB の CASCADE とは別の話
+    # #67 より前は conversations.card_id を使った 1 対多で、名刺を消すと
+    # 会話も消えた（CONV-05）。複数人の会話を表せるようにしたのに合わせて、
+    # 中間テーブル（conversation_participants）を経由する形に変えた。
+    #
+    # cascade と passive_deletes を付けず viewonly=True にする理由:
+    #   名刺を消しても会話は消さない（PART-12）。消えるのは参加関係だけで、
+    #   それは DB の ON DELETE CASCADE が行う。delete-orphan を付けると
+    #   「card.conversations から外した会話を消す」動きになり、
+    #   参加者から外しただけの会話まで消えてしまう。
+    #   参加者の付け外しは app/crud/participant.py の SQL に 1 本化する。
+    #   viewonly=True の関係は書き込みを行わないので、passive_deletes を
+    #   指定しても意味がない（SQLAlchemy が警告を出す）。
     #
     # order_by を指定する理由:
     #   指定しないと並び順が DB の都合になり、実行ごとに変わりうる
     #   （Issue #7 で扱った話と同じ）。新しい順に読むのが自然なので
-    #   met_at の降順にし、同じ日時のときは id の降順で確定させる
+    #   met_at の降順にし、同じ日時のときは id の降順で確定させる（PART-18）
     conversations: Mapped[list["Conversation"]] = relationship(
-        back_populates="card",
-        cascade="all, delete-orphan",
-        passive_deletes=True,
+        secondary="conversation_participants",
+        viewonly=True,
         order_by="desc(Conversation.met_at), desc(Conversation.id)",
     )
 

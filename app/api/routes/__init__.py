@@ -9,6 +9,7 @@
 | jobs.py | /jobs (ジョブの状態) |
 | conversations.py | 会話記録 (/cards/{id}/conversations と /conversations/{id}) |
 | notes.py | メモ (/cards/{id}/notes と /notes/{id}) |
+| participants.py | 会話の参加者 (/conversations/{id}/participants) |
 | people.py | 人物 (/people/{id}) |
 | exports.py | 書き出し (/exports/cards.csv) |
 | tags.py | タグ (/tags と /cards/{id}/tags) |
@@ -40,6 +41,7 @@ from app.api.routes import (
     health,
     jobs,
     notes,
+    participants,
     people,
     search,
     tags,
@@ -55,6 +57,7 @@ api_router.include_router(users.router)
 api_router.include_router(jobs.router)
 api_router.include_router(conversations.router)
 api_router.include_router(notes.router)
+api_router.include_router(participants.router)
 api_router.include_router(people.router)
 api_router.include_router(exports.router)
 api_router.include_router(tags.router)

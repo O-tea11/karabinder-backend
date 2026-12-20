@@ -22,6 +22,7 @@ from app.crud import person as crud_person
 from app.crud.person import CardVanishedError, PersonMismatchError, PersonVanishedError
 from app.db.session import DbSession
 from app.schemas.card import CardRead
+from app.schemas.conversation import with_card_context
 from app.schemas.person import CardPersonUpdate, PersonRead
 
 router = APIRouter(tags=["people"])
@@ -84,7 +85,19 @@ def get_person(
     person = crud_person.get_person_detail(db, person_id, owner_id=user.id)
     if person is None:
         raise person_not_found(person_id)
-    return PersonRead.model_validate(person)
+    read = PersonRead.model_validate(person)
+    # 人物の詳細に入る会話も、その名刺の文脈で読む（PART-36）。
+    # 名刺ごとに持ち主の名刺 ID が違うので、1 枚ずつ差し替える
+    return read.model_copy(
+        update={
+            "cards": [
+                card.model_copy(
+                    update={"conversations": with_card_context(card.conversations, card.id)}
+                )
+                for card in read.cards
+            ]
+        }
+    )
 
 
 @router.patch("/cards/{card_id}/person", responses=_CARD_OR_PERSON_NOT_FOUND)

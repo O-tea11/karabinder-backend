@@ -1,9 +1,9 @@
 """会話記録（conversations）に対する DB 操作。
 
 持ち主（owner_id）を必須のキーワード引数にしている理由:
-    会話記録は owner_id を持たず、持ち主は名刺をたどって決まる
-    （docs/specs/conversations.md CONV-03）。
-    そのため「自分の会話記録か」を判断するには cards との JOIN が必要になる。
+    会話記録は自分で owner_id を持つ（#67。docs/specs/conversation-participants.md
+    PART-06）。参加者が 0 人になりうるため、名刺をたどって持ち主を決める形
+    （CONV-03）では「誰のデータか」が分からなくなるため変更した。
 
     引数を省略できないようにしておくと、絞り込みを書き忘れた呼び出しは
     mypy と実行時の両方でエラーになり、他人の会話記録が漏れる経路を
@@ -18,13 +18,15 @@ from collections.abc import Sequence
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.crud import participant as crud_participant
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.conversation_participant import ConversationParticipant
 from app.models.pain_point import PainPoint
 from app.schemas.conversation import ConversationCreate, ConversationUpdate
 
 
-def create_conversation(db: Session, payload: ConversationCreate, *, card_id: int) -> Conversation:
+def create_conversation(db: Session, payload: ConversationCreate, *, card: Card) -> Conversation:
     """会話記録を 1 件追加して、追加後のオブジェクトを返す。
 
     card_id を payload ではなく引数で受け取る理由:
@@ -38,8 +40,12 @@ def create_conversation(db: Session, payload: ConversationCreate, *, card_id: in
         それは route の責務）。crud を 2 度 DB に問い合わせる形にすると、
         同じ確認を二重に行うことになる。
     """
-    conversation = Conversation(**payload.model_dump(), card_id=card_id)
+    conversation = Conversation(**payload.model_dump(), owner_id=card.owner_id)
     db.add(conversation)
+    # 参加者の INSERT には会話の id が要るので、flush で INSERT だけ先に実行する
+    # （commit とは違い、トランザクションは開いたまま）
+    db.flush()
+    crud_participant.add_participant(db, conversation_id=conversation.id, card_id=card.id)
     db.commit()
     db.refresh(conversation)
     return conversation
@@ -67,8 +73,16 @@ def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:
         select(Conversation)
         # タグは会話ごとに返す（CTAG-15）。まとめて読まないと、
         # 会話の件数だけ問い合わせが増える（#35 の CSV で同じ形の問題があった）
-        .options(selectinload(Conversation.tags))
-        .where(Conversation.card_id == card_id)
+        .options(
+            selectinload(Conversation.tags),
+            # 参加名刺は出力に入る（PART-34）。まとめて読まないと会話の件数だけ増える
+            selectinload(Conversation.participants),
+        )
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
+        .where(ConversationParticipant.card_id == card_id)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())
     )
     return db.scalars(stmt).all()
@@ -77,14 +91,14 @@ def list_conversations(db: Session, *, card_id: int) -> Sequence[Conversation]:
 def get_conversation(db: Session, conversation_id: int, *, owner_id: int) -> Conversation | None:
     """会話記録を 1 件取得する。自分のものでなければ None を返す。
 
-    JOIN している理由:
-        会話記録は持ち主を持たないため、cards をたどって
-        「その名刺の持ち主がこのユーザーか」を確かめる必要がある。
-        SQL の条件に入れることで、他人の記録はそもそも取得できない。
+    持ち主を SQL の条件に入れる理由:
+        会話記録は owner_id を持つ（PART-06）ので、cards との JOIN は要らない。
 
             SELECT ... FROM conversations
-            JOIN cards ON cards.id = conversations.card_id
-            WHERE conversations.id = :id AND cards.owner_id = :owner_id
+            WHERE conversations.id = :id AND conversations.owner_id = :owner_id
+
+        条件に入れることで、他人の記録はそもそも取得できない
+        （参加者が 0 人の会話も、持ち主からは読める。PART-13）。
 
     db.get() を使わない理由:
         db.get() は主キーだけで引くので、持ち主の条件を付けられない。
@@ -97,9 +111,12 @@ def get_conversation(db: Session, conversation_id: int, *, owner_id: int) -> Con
     """
     stmt = (
         select(Conversation)
-        .options(selectinload(Conversation.tags))
-        .join(Card, Card.id == Conversation.card_id)
-        .where(Conversation.id == conversation_id, Card.owner_id == owner_id)
+        .options(
+            selectinload(Conversation.tags),
+            # 参加名刺は出力に入る（PART-34）。まとめて読まないと会話の件数だけ増える
+            selectinload(Conversation.participants),
+        )
+        .where(Conversation.id == conversation_id, Conversation.owner_id == owner_id)
     )
     return db.scalars(stmt).first()
 
@@ -233,8 +250,7 @@ def list_conversations_missing_embeddings(db: Session) -> list[tuple[int, int]]:
         None
     )
     rows = db.execute(
-        select(Conversation.id, Card.owner_id)
-        .join(Card, Conversation.card_id == Card.id)
+        select(Conversation.id, Conversation.owner_id)
         .where(missing_summary | missing_pain_point)
         .order_by(Conversation.id)
     ).all()

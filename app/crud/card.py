@@ -27,6 +27,7 @@ from sqlalchemy.sql.selectable import ScalarSelect
 
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.conversation_participant import ConversationParticipant
 from app.models.pain_point import PainPoint
 from app.models.tag import CardTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
@@ -109,7 +110,9 @@ def _last_met_at_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[da
 
             SELECT cards.*, (SELECT max(conversations.met_at)
                              FROM conversations
-                             WHERE conversations.card_id = cards.id) AS last_met_at
+                             JOIN conversation_participants
+                               ON conversation_participants.conversation_id = conversations.id
+                             WHERE conversation_participants.card_id = cards.id) AS last_met_at
             FROM cards WHERE cards.owner_id = :owner_id
 
         会話記録が 1 件も無い名刺では NULL になる（CARD-60）。
@@ -129,7 +132,19 @@ def _last_met_at_expression(*conditions: ColumnElement[bool]) -> ScalarSelect[da
     """
     return (
         select(func.max(Conversation.met_at))
-        .where(Conversation.card_id == Card.id, *conditions)
+        # #67 で会話と名刺は多対多になったので、参加関係を経由して絞る（PART-15）
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
+        .where(ConversationParticipant.card_id == Card.id, *conditions)
+        # correlate(Card) を明示する理由:
+        #   SQLAlchemy は「外側にもある表」を自動で副問い合わせの FROM から外す。
+        #   #67 で conversation_participants を結合したことで、
+        #   どれを外すかの判断に迷い「FROM が 1 つも残らない」と例外になった。
+        #   外したいのは cards だけ（名刺ごとに評価する相関副問い合わせ）なので、
+        #   それだけを指定して、会話と参加関係は FROM に残す
+        .correlate(Card)
         .scalar_subquery()
     )
 
@@ -292,7 +307,9 @@ def _latest_summary_expression(*conditions: ColumnElement[bool]) -> ScalarSelect
     ORDER BY ... LIMIT 1 で取る。
 
             (SELECT conversations.summary FROM conversations
-             WHERE conversations.card_id = cards.id
+             JOIN conversation_participants
+               ON conversation_participants.conversation_id = conversations.id
+             WHERE conversation_participants.card_id = cards.id
              ORDER BY met_at DESC, id DESC LIMIT 1)
 
     並べ方を Card.conversations の order_by（met_at の降順、同じなら id の降順）と
@@ -305,9 +322,15 @@ def _latest_summary_expression(*conditions: ColumnElement[bool]) -> ScalarSelect
     """
     return (
         select(Conversation.summary)
-        .where(Conversation.card_id == Card.id, *conditions)
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
+        .where(ConversationParticipant.card_id == Card.id, *conditions)
         .order_by(Conversation.met_at.desc(), Conversation.id.desc())
         .limit(1)
+        # correlate(Card) が要る理由は _last_met_at_expression と同じ
+        .correlate(Card)
         .scalar_subquery()
     )
 
@@ -434,7 +457,10 @@ def get_card_detail(db: Session, card_id: int, *, owner_id: int) -> Card | None:
         .options(
             # 会話のタグも一緒に読む（CTAG-15）。
             # 入れ子にしないと、会話の件数だけ問い合わせが増える
-            selectinload(Card.conversations).selectinload(Conversation.tags),
+            selectinload(Card.conversations).options(
+                selectinload(Conversation.tags),
+                selectinload(Conversation.participants),
+            ),
             selectinload(Card.notes),
             selectinload(Card.tag_links),
             with_expression(Card.last_met_at, _last_met_at_expression()),
@@ -671,25 +697,35 @@ def search_cards_by_meaning(
     """
     summary_candidates = (
         select(
-            Conversation.card_id.label("card_id"),
+            # 参加者ごとに 1 行にする（PART-15）。複数人の会話は、参加している
+            # どの名刺の検索結果にも出る
+            ConversationParticipant.card_id.label("card_id"),
             (1 - Conversation.summary_embedding.cosine_distance(query_vector)).label("similarity"),
             literal("summary").label("kind"),
             Conversation.summary.label("text"),
             Conversation.id.label("conversation_id"),
         )
-        .join(Card, Card.id == Conversation.card_id)
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
+        .join(Card, Card.id == ConversationParticipant.card_id)
         .where(Card.owner_id == owner_id, Conversation.summary_embedding.is_not(None))
     )
     pain_point_candidates = (
         select(
-            Conversation.card_id,
+            ConversationParticipant.card_id,
             1 - PainPoint.embedding.cosine_distance(query_vector),
             literal("pain_point"),
             PainPoint.text,
             Conversation.id,
         )
         .join(Conversation, Conversation.id == PainPoint.conversation_id)
-        .join(Card, Card.id == Conversation.card_id)
+        .join(
+            ConversationParticipant,
+            ConversationParticipant.conversation_id == Conversation.id,
+        )
+        .join(Card, Card.id == ConversationParticipant.card_id)
         .where(Card.owner_id == owner_id, PainPoint.embedding.is_not(None))
     )
     candidates = union_all(summary_candidates, pain_point_candidates).subquery()

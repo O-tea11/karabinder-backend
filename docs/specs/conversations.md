@@ -53,6 +53,7 @@
 - **CONV-01** 必須の列は `card_id` と `met_at` だけとする。録音を始めた時点では文字起こしも要約も無いため、途中の状態を保存できるようにする。
 - **CONV-02** `transcript` と `summary` は `text` とし、文字数の上限を設けない。
 - **CONV-03** 持ち主（`owner_id`）は持たない。会話記録は必ず名刺にひもづくため、持ち主は名刺をたどって決める（[cards.md](./cards.md) §10.1）。
+  - #67 で変更: 参加者が 0 人になりうるため、`conversations.owner_id` を持つ（[conversation-participants.md](./conversation-participants.md) `PART-06`）。
 - **CONV-04** 日時の列は `timestamptz`（`DateTime(timezone=True)`）とする。API で受け取る日時はタイムゾーンを必須とする（[cards.md](./cards.md) CARD-07 と同じ）。
 
 ---
@@ -60,6 +61,7 @@
 ## 3. 名刺との関係
 
 - **CONV-05** 名刺を削除すると、その名刺の会話記録も削除される（外部キーの `ON DELETE CASCADE`）。
+  - #67 で変更: 会話は削除せず、その名刺の参加関係だけを消す（[conversation-participants.md](./conversation-participants.md) `PART-12`）。
 - **CONV-06** 1 枚の名刺に複数の会話記録を持てる（1 対多）。
 - **CONV-07** `Card.conversations` と `Conversation.card` で互いにたどれる。
 - **CONV-08** `Card.conversations` は `met_at` の降順（同じ値のときは `id` の降順）に並べる。
@@ -85,6 +87,7 @@
 - **CONV-13** 会話記録がログイン中のユーザーのものでない場合、存在しない場合と同じ 404 を返す。本文は `{"detail": "会話記録が見つかりません (id=<id>)"}` とする。
 - **CONV-14** 入力（`ConversationCreate` / `ConversationUpdate`）に `card_id` を含めない。どの名刺に付けるかは URL で決める。
 - **CONV-15** 出力（`ConversationRead`）には `card_id` を含める。編集・削除が `/conversations/{id}` で行われるため、クライアントが親を知る必要がある。
+  - #67 で変更: `participant_card_ids` を足し、`card_id` は互換のための値（最小の参加名刺 ID、参加者なしは `null`）にする（[conversation-participants.md](./conversation-participants.md) `PART-34`・`PART-35`）。
 
 ### 4.0 出力の 2 つの形
 
@@ -205,3 +208,4 @@ API のテストは `tests/test_conversations_api.py`。
 | 2026-12-08 | セルフレビューで追記: 一覧の応答の大きさ（CONV-20 の注記）を #13 で決める未解決事項として記録 |
 | 2026-12-17 | `classified_at` を追加（#29、`ATG-15`）。推定を会話記録ごとに 1 度だけにするため |
 | 2026-12-19 | 会話の出力（`ConversationSummaryRead`・`ConversationRead`）に `tags` を追加（#71、[conversation-tags.md](./conversation-tags.md) `CTAG-15`） |
+| 2026-12-20 | #67 で `card_id` を廃止し、参加者の表（`conversation_participants`）と `owner_id` に移す。CONV-03・CONV-05・CONV-15 に変更の注記を入れた（[conversation-participants.md](./conversation-participants.md)） |

@@ -30,7 +30,6 @@ from app.core.config import Settings, get_settings
 from app.core.embeddings import embed_texts, has_summary_text
 from app.crud.conversation import list_conversations_missing_embeddings
 from app.db.engine import SessionLocal
-from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
 from app.workers.queue import enqueue
@@ -139,7 +138,8 @@ def embed_conversation(conversation_id: int) -> str:
         )
         for row in rows:
             row.embedding = pain_point_vectors[row.id]
-        owner_id = db.scalar(select(Card.owner_id).where(Card.id == conversation.card_id))
+        # 持ち主は会話が持つ（#67。PART-06）。名刺をたどらなくてよくなった
+        owner_id = conversation.owner_id
         db.commit()
 
     logger.info(

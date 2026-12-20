@@ -43,16 +43,19 @@ class Conversation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
-    # どの名刺の相手との会話か。
+    # 持ち主（#67。docs/specs/conversation-participants.md PART-06）。
     #
-    # ondelete="CASCADE": 名刺を消すと、その会話記録も DB が消す。
-    #   アプリ側で消し忘れても、相手の分からない会話記録が残らない
-    #   （Issue #9 で先送りにした判断。仕様は CONV-05）。
-    # index=True: 「この名刺の会話記録を全部出す」が主な使い方なので、
-    #   毎回この列で絞り込む。PostgreSQL は外部キーの列に
-    #   自動ではインデックスを作らない
-    card_id: Mapped[int] = mapped_column(
-        ForeignKey("cards.id", ondelete="CASCADE"),
+    # card_id を置き換えた理由:
+    #   会話には複数の名刺が参加でき（PART-01）、参加者が 0 人になることもある
+    #   （相手の名刺を消したあと。PART-13）。参加者から持ち主をたどる形だと、
+    #   0 人になった時点で「誰のデータか」が分からなくなり、
+    #   他のユーザーから見えないことを保証できない。
+    #
+    # ondelete="CASCADE": ユーザーを消すと、その会話記録も DB が消す。
+    # index=True: 未割当の一覧（GET /conversations?unassigned=true）など、
+    #   持ち主で絞り込んで読むため
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
         index=True,
     )
 
@@ -130,12 +133,27 @@ class Conversation(Base):
         onupdate=func.now(),
     )
 
-    # この会話記録がひもづく名刺。
+    # この会話に参加した名刺（PART-16・PART-17）。
     #
-    # back_populates で Card.conversations と対にする。
-    # 片方を書き換えると、もう片方も Python 上で揃う
-    # （DB の外部キーだけでは、読み込み済みのオブジェクトは揃わない）
-    card: Mapped[Card] = relationship(back_populates="conversations")
+    # secondary="conversation_participants" で中間テーブルを飛ばして読む（多対多）。
+    #
+    # viewonly=True にする理由:
+    #   参加者の付け外しは SQL（INSERT・DELETE）で行う（app/crud/participant.py）。
+    #   1 回の PUT で追加と削除をまとめて反映する必要があり（PART-22）、
+    #   ORM のリストの差し替えに任せると、発行される SQL の順番が読めない。
+    #   読むためだけの関係にしておけば、書き込みの経路が 1 つに決まる。
+    #
+    # order_by: 名刺 ID の昇順（PART-17）。指定しないと並びが DB の都合になる。
+    #
+    # passive_deletes を付けない理由:
+    #   viewonly=True の関係は書き込みを行わないので、削除の任せ方を
+    #   指定しても意味がない（SQLAlchemy が警告を出す）。会話を消したときの
+    #   参加関係の削除は、DB の ON DELETE CASCADE が行う
+    participants: Mapped[list[Card]] = relationship(
+        secondary="conversation_participants",
+        order_by="Card.id",
+        viewonly=True,
+    )
 
     # この会話から抜き出した課題（#27。docs/specs/pain-points.md）。
     #
@@ -173,6 +191,24 @@ class Conversation(Base):
         lazy="selectin",
     )
 
+    @property
+    def participant_card_ids(self) -> list[int]:
+        """参加している名刺の ID（昇順。PART-34）。
+
+        スキーマ（ConversationSummaryRead）が from_attributes で読む。
+        participants は Card のリストなので、API に返す形（ID の配列）に
+        変えるところをモデル側に置き、出力の形を組み立てる場所を 1 つにする。
+
+        互換の card_id をここに置かない理由:
+            #67 より前は card_id が列だった。同じ名前の Python の property を
+            置くと、Conversation.card_id == 1 のような問い合わせが
+            「property と数値の比較」になって WHERE false になり、
+            0 件が返るのに誰も気づかない。
+            列を消したままにしておけば、古い書き方は実行時に落ちる。
+            互換の値は出力スキーマ側で組み立てる（PART-35）。
+        """
+        return [card.id for card in self.participants]
+
     def __repr__(self) -> str:
         """デバッグ時に中身が分かる表示にする。"""
-        return f"<Conversation id={self.id} card_id={self.card_id} met_at={self.met_at}>"
+        return f"<Conversation id={self.id} owner_id={self.owner_id} met_at={self.met_at}>"
