@@ -169,7 +169,7 @@ class CardTag(Base):
 class ConversationTag(Base):
     """「この会話にこのタグが付いている」という 1 つのつながり（#71）。
 
-    仕様は docs/specs/conversation-tags.md §3、理由は docs/22-conversation-tags.md。
+    仕様は docs/specs/conversation-tags.md §3、理由は docs/25-conversation-tags.md。
 
     card_tags と分けている理由（CTAG-03）:
         名刺に付くタグは「その人をどう分類するか」、会話に付くタグは

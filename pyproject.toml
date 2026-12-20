@@ -39,6 +39,11 @@ dependencies = [
     # fastapi[standard] 経由でも入るが、自分たちのコードが直接 import するものは
     # 明示して書く（依存の整理で fastapi[standard] が変わっても壊れないように）
     "httpx>=0.29.0",
+    # 行列の計算。課題のグループ分け（app/core/clustering.py）で、全部の組の近さを一度に出す。
+    #
+    # faster-whisper の依存としてすでに入っているが、自分たちのコードが直接 import するので
+    # 明示して書く（httpx と同じ考え方）。新しく増えるものは無い
+    "numpy>=2.0",
     "psycopg[binary]>=3.3.9",
     # パスワードのハッシュ化。[argon2] で Argon2id の実装（argon2-cffi）が入る。
     # 選定理由は docs/06-auth.md §3.4
@@ -51,6 +56,9 @@ dependencies = [
     "pyjwt>=2.15.1",
     "rq>=3.0.1",
     "sqlalchemy>=2.1.9",
+    # PostgreSQL の vector 型を SQLAlchemy の列の型として使う（docs/specs/embeddings.md §3）。
+    # 自身の依存は無い（numpy は、numpy の配列を渡したときにだけ使う）
+    "pgvector>=0.5.1",
 ]
 
 # 任意の依存（extra）。`uv sync --extra ocr` を実行した環境にだけ入る。

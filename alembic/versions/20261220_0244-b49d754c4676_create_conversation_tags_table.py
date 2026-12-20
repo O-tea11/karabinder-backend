@@ -21,7 +21,12 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "b49d754c4676"
-down_revision: str | Sequence[str] | None = "696b41b19083"
+# main に先に入った 3f52ec51a6cc（埋め込み）・914089ee14ab（課題のグループ分け）と
+# 同じ親（696b41b19083）から分かれていたため、head が 2 つになっていた。
+# このブランチのマイグレーションはまだ main に入っていないので、
+# 親を main の先頭（914089ee14ab）に付け替えて 1 本に戻す
+# （alembic merge で合流点を作る方法もあるが、履歴が枝分かれしたまま残る）。
+down_revision: str | Sequence[str] | None = "914089ee14ab"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

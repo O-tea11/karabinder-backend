@@ -134,7 +134,7 @@ def summarize_conversation(conversation_id: int, user_id: int) -> str:
         not_enqueued.append("推定")
     try:
         # 時間の上限は既定のまま（PAIN-14）
-        enqueue(extract_pain_points, conversation_id, user_id=user_id, settings=settings)
+        enqueue(extract_pain_points, conversation_id, user_id, user_id=user_id, settings=settings)
     except RedisError:
         logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
         not_enqueued.append("課題の抽出")

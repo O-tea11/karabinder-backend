@@ -34,7 +34,7 @@ uv run pytest
 ```
 
 - OCR（`app/ocr/`・`app/workers/tasks/ocr.py`）を変えたときは、`uv sync --extra ocr` で YomiToku を入れて `uv run pytest` も流す。本物の YomiToku で読むテスト（`tests/test_ocr_yomitoku.py`）は、YomiToku が入っている環境でだけ動き、CI では skip される。
-- YomiToku・PyTorch・numpy などの `ocr` の依存は、モジュールの先頭で import しない（API と CI は入れずに動かすため。`docs/specs/card-ocr.md` OCR-02）。
+- YomiToku・PyTorch などの `ocr` の依存は、モジュールの先頭で import しない（API と CI は入れずに動かすため。`docs/specs/card-ocr.md` OCR-02）。numpy は通常の依存になった（課題のグループ分け。`docs/specs/clusters.md`）ので、先頭で import してよい。
 
 ## 守ること
 

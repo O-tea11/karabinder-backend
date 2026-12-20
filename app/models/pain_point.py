@@ -19,9 +19,11 @@
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.embeddings import EMBEDDING_DIMENSIONS
 from app.core.pain_points import MAX_PAIN_POINT_CHARS
 from app.db.base import Base
 
@@ -67,6 +69,27 @@ class PainPoint(Base):
     #   会話記録の summary などと違い、「短い 1 文」であることが仕様で決まっている。
     #   上限を DB にも書いておくと、整える処理を通さずに書き込んだときに気づける
     text: Mapped[str] = mapped_column(String(MAX_PAIN_POINT_CHARS))
+    # text のベクトル（docs/specs/embeddings.md EMB-07）。NULL は「まだ作っていない」の印。
+    #
+    # 課題の行に持たせる理由:
+    #   課題は抜き出し直すたびに行ごと入れ替わる（PAIN-15）。同じ行に置けば、
+    #   古い課題のベクトルが一緒に消え、新しい行は NULL から始まる。
+    #
+    # deferred=True と型の注釈の理由は Conversation.summary_embedding と同じ
+    # （課題は会話記録と一緒に読み込む（PAIN-22）ので、ここを読むと名刺の詳細が重くなる）
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), deferred=True
+    )
+
+    # どのグループに入っているか（docs/specs/clusters.md CLU-02・CLU-04）。
+    # NULL はどこにも入っていない。
+    #
+    # ondelete="SET NULL": グループを作り直すとき、ジョブは前のグループの行を消す。
+    #   消したグループに入っていた課題は、DB が NULL に戻す（課題そのものは消さない）。
+    # index=True: 「このグループの課題を全部出す」（#33）で、毎回この列で絞り込むため
+    cluster_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pain_point_clusters.id", ondelete="SET NULL"), index=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

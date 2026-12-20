@@ -21,9 +21,11 @@ owner_id を持たない理由:
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import DateTime, ForeignKey, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.embeddings import EMBEDDING_DIMENSIONS
 from app.db.base import Base
 from app.models.card import Card
 
@@ -93,6 +95,21 @@ class Conversation(Base):
 
     # 要約。任意。一覧や振り返りで読むのはこちら
     summary: Mapped[str | None] = mapped_column(Text)
+    # summary のベクトル（docs/specs/embeddings.md EMB-05・EMB-06）。
+    # NULL は「まだ作っていない（作る必要がある）」の印。要約が書き換わると NULL に戻す。
+    #
+    # deferred=True にする理由:
+    #   1 件で 1,024 個の数（約 4 KB）になる。一覧・名刺の詳細・CSV は使わないのに、
+    #   既定のままだと会話記録を読むたびに毎回運ばれてくる。
+    #   使うとき（ベクトルのジョブ、#31 の検索）だけ読む。
+    #
+    # 型の注釈を list[float] にしている理由:
+    #   書き込みも読み出しも list[float]（pgvector の Python パッケージが DB の値を list に直す）。
+    #   「まだ作っていない」かどうかは `is None` で見る。`if vector:` だと、
+    #   NULL と空のリストの区別がつかない書き方になる
+    summary_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIMENSIONS), deferred=True
+    )
 
     # 要約からタグと業界を推定した日時（#29。ATG-15）。
     #

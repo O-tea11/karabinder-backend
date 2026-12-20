@@ -40,12 +40,18 @@ SUMMARY = "- 在庫管理が手作業で、月末の棚卸しに 2 日かかっ�
 
 
 @pytest.fixture
-def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+def worker_session(
+    db_session: Session, job_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """ジョブが開く DB セッションを、テストのセッションに差し替える。
 
     理由は tests/test_summary.py の同名のフィクスチャと同じ
     （worker は SessionLocal で自分でセッションを開くので、
     コミットしていないテストのデータが見えない）。
+
+    get_settings も差し替える理由:
+        ジョブは課題を保存したあと、get_settings() の redis_url にベクトルのジョブを積む
+        （EMB-12）。差し替えないと、開発用の Redis（DB 0）に積んでしまう。
     """
 
     @contextmanager
@@ -53,6 +59,7 @@ def worker_session(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
         yield db_session
 
     monkeypatch.setattr(pain_points_task, "SessionLocal", session_factory)
+    monkeypatch.setattr(pain_points_task, "get_settings", lambda: job_settings)
 
 
 class FakeExtractor:
@@ -399,13 +406,16 @@ def test_deleting_conversation_deletes_pain_points(
 
 
 def test_job_saves_pain_points_in_order(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ジョブが要約を読み、課題を並び順どおりに保存すること（PAIN-15、T-01）。"""
     fake = _fake_extractor(monkeypatch, ["在庫管理が手作業", "採用が進まない"])
     conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
 
-    result = pain_points_task.extract_pain_points(conversation_id)
+    result = pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
 
     assert result == "2 件"
     assert fake.received == [SUMMARY]
@@ -413,19 +423,23 @@ def test_job_saves_pain_points_in_order(
 
 
 def test_job_saves_nothing_when_there_are_no_pain_points(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """課題が無ければ 0 件になり、ジョブは成功すること（PAIN-07、T-02）。"""
     _fake_extractor(monkeypatch, [])
     conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
 
-    assert pain_points_task.extract_pain_points(conversation_id) == "0 件"
+    assert pain_points_task.extract_pain_points(conversation_id, logged_in_user.id) == "0 件"
     assert _pain_points_of(auth_client, conversation_id) == []
 
 
 def test_job_replaces_previous_pain_points(
     auth_client: TestClient,
     db_session: Session,
+    logged_in_user: LoggedInUser,
     worker_session: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -438,13 +452,16 @@ def test_job_replaces_previous_pain_points(
     _add_pain_points(db_session, conversation_id, ["古い課題 1", "古い課題 2", "古い課題 3"])
     _fake_extractor(monkeypatch, ["新しい課題 1", "新しい課題 2"])
 
-    pain_points_task.extract_pain_points(conversation_id)
+    pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
 
     assert _pain_points_of(auth_client, conversation_id) == ["新しい課題 1", "新しい課題 2"]
 
 
 def test_job_locks_the_conversation_before_replacing(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """保存の前に会話記録の行をロックすること（PAIN-16・PAIN-20）。
 
@@ -459,20 +476,29 @@ def test_job_locks_the_conversation_before_replacing(
     conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
 
     with count_selects() as statements:
-        pain_points_task.extract_pain_points(conversation_id)
+        pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
 
     assert any("FROM conversations" in s and "FOR UPDATE" in s for s in statements), statements
 
 
 def test_job_does_nothing_for_missing_conversation_or_summary(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """会話記録が無い・要約が無い場合は、抽出せずに成功として終わること（PAIN-17、T-06）。"""
     fake = _fake_extractor(monkeypatch, ["在庫管理が手作業"])
     without_summary = _create_conversation(auth_client, _create_card(auth_client))
 
-    assert pain_points_task.extract_pain_points(999_999) == "会話記録が見つかりません"
-    assert pain_points_task.extract_pain_points(without_summary) == "要約がありません"
+    assert (
+        pain_points_task.extract_pain_points(999_999, logged_in_user.id)
+        == "会話記録が見つかりません"
+    )
+    assert (
+        pain_points_task.extract_pain_points(without_summary, logged_in_user.id)
+        == "要約がありません"
+    )
     assert fake.received == []
     assert _pain_points_of(auth_client, without_summary) == []
 
@@ -480,6 +506,7 @@ def test_job_does_nothing_for_missing_conversation_or_summary(
 def test_job_does_not_save_when_summary_changed(
     auth_client: TestClient,
     db_session: Session,
+    logged_in_user: LoggedInUser,
     worker_session: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -499,14 +526,17 @@ def test_job_does_not_save_when_summary_changed(
 
     fake.before_return = edit_summary
 
-    result = pain_points_task.extract_pain_points(conversation_id)
+    result = pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
 
     assert result == "要約が変わったため保存しませんでした"
     assert _pain_points_of(auth_client, conversation_id) == []
 
 
 def test_job_result_does_not_contain_pain_points(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """ジョブの戻り値に課題の本文が含まれないこと（PAIN-19、T-08）。
 
@@ -515,13 +545,16 @@ def test_job_result_does_not_contain_pain_points(
     _fake_extractor(monkeypatch, ["在庫管理が手作業"])
     conversation_id = _create_conversation(auth_client, _create_card(auth_client), summary=SUMMARY)
 
-    result = pain_points_task.extract_pain_points(conversation_id)
+    result = pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
 
     assert "在庫管理" not in result
 
 
 def test_job_fails_when_ollama_is_unreachable(
-    auth_client: TestClient, worker_session: None, monkeypatch: pytest.MonkeyPatch
+    auth_client: TestClient,
+    logged_in_user: LoggedInUser,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Ollama に接続できないとき、ジョブが失敗すること（PAIN-18、T-11）。
 
@@ -532,7 +565,7 @@ def test_job_fails_when_ollama_is_unreachable(
     monkeypatch.setattr(pain_points_task, "get_settings", lambda: broken)
 
     with pytest.raises(OllamaError):
-        pain_points_task.extract_pain_points(conversation_id)
+        pain_points_task.extract_pain_points(conversation_id, logged_in_user.id)
     assert _pain_points_of(auth_client, conversation_id) == []
 
 
@@ -590,7 +623,7 @@ def test_summary_job_enqueues_the_pain_points_job(
 
     jobs = _pain_point_jobs(job_settings)
     assert len(jobs) == 1
-    assert jobs[0].args == (conversation_id,)
+    assert jobs[0].args == (conversation_id, logged_in_user.id)
     assert jobs[0].meta["user_id"] == logged_in_user.id
 
 

@@ -5,7 +5,7 @@
 | 対象 Issue | #71 会話ごとの確定タグを保存できるようにする |
 | 状態 | 作業中 |
 | 作成日 | 2026-12-19 |
-| 関連 | 学習ドキュメント [22-conversation-tags.md](../22-conversation-tags.md)、[tags.md](./tags.md)（名刺のタグ）、[conversations.md](./conversations.md)、[auto-tagging.md](./auto-tagging.md)（AI の推定）、#72（複合検索） |
+| 関連 | 学習ドキュメント [25-conversation-tags.md](../25-conversation-tags.md)、[tags.md](./tags.md)（名刺のタグ）、[conversations.md](./conversations.md)、[auto-tagging.md](./auto-tagging.md)（AI の推定）、#72（複合検索） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。

@@ -184,6 +184,53 @@ class Settings(BaseSettings):
     # ここが無いと、Ollama が応答しなくなったときにジョブが固まったままになる
     summary_request_timeout_seconds: int = 600
 
+    # ---- ベクトル（埋め込み）。仕様は docs/specs/embeddings.md §2 ----
+    #
+    # 接続先は要約と同じ OLLAMA_URL を使う（EMB-02）。会話の中身を外に出さない理由も同じ。
+    #
+    # 要約のモデルと分けている理由:
+    #   文章を生成するモデル（qwen2.5）と、文章をベクトルにするモデルは別物で、
+    #   1 つのモデルで両方はできない。
+    #
+    # bge-m3 にしている理由（docs/22-embeddings.md §2）:
+    #   日本語を含む多言語向けで、約 1.2 GB と CPU でも動かせる大きさのため。
+    #
+    # 変えるときの注意:
+    #   出力の次元数（app/core/embeddings.py の EMBEDDING_DIMENSIONS）が違うモデルにすると、
+    #   ジョブは保存せずに失敗する（EMB-04）。列の型も変えるマイグレーションが要る
+    embedding_model: str = "bge-m3"
+
+    # ---- 意味検索（GET /search）。仕様は docs/specs/search.md §3 ----
+    #
+    # 返す名刺の近さ（コサイン類似度）の下限（SRCH-09）。
+    #
+    # 0.55 にしている根拠（bge-m3 での実測。docs/23-semantic-search.md §3）:
+    #   関係のある課題は 0.58〜0.91、関係の無い検索語（「ゴルフが好きな人」）は
+    #   最高でも 0.45 だった。
+    #   0.55 なら、関係の無い検索語で 0 件になり、関係のあるものは残る。
+    #   上げると取りこぼしが増え、下げると何を探しても誰かが出てくる。
+    #   埋め込みモデルを変えたら、値の幅も変わるので測り直す
+    search_min_similarity: float = 0.55
+    # 検索語を Ollama でベクトルにするときの、1 回のリクエストの上限（秒。SRCH-14）。
+    #
+    # ジョブ向けの summary_request_timeout_seconds（600 秒）と分けている理由:
+    #   検索は利用者が画面で待っている。しかも待つ間、リクエストは DB の接続を抱えたままになる。
+    #   Ollama が要約の生成で塞がっているときに 10 分待つと、同時に何件か来ただけで
+    #   接続が尽き、検索と関係の無い API まで止まる。短く切り上げて 503 を返す。
+    #
+    # 30 秒にしている理由:
+    #   モデルがまだ読み込まれていないと、最初の 1 回に 20 秒ほどかかる
+    #   （docs/23-semantic-search.md §5）。
+    #   それより短いと、起動直後の最初の検索が必ず失敗する
+    search_request_timeout_seconds: int = 30
+    # 課題をグループにまとめるときの、グループ同士の近さの下限（docs/specs/clusters.md CLU-05）。
+    #
+    # 0.70 にしている理由（本物の bge-m3 で測った。docs/24-pain-point-clusters.md §3）:
+    #   0.65 では「採用が進まない」と「資金繰りが厳しい」が同じグループに入った。
+    #   0.70 なら、採用の話・資金の話がそれぞれ別のグループになり、混ざらなかった。
+    #   0.75 では「資金繰りが厳しい」と「銀行の融資が下りない」まで分かれた
+    cluster_min_similarity: float = 0.70
+
     @model_validator(mode="after")
     def _forbid_default_secrets_outside_local(self) -> Self:
         """local 以外の環境で、既定の秘密の値のまま起動させない（AUTH-18、STG-03）。

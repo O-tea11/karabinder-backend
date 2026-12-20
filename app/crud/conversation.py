@@ -113,7 +113,17 @@ def update_conversation(
     これがないと、送らなかった項目まで None で上書きされる
     （詳細は docs/05-phase3-cards-crud.md 5.2）。
     """
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    changes = payload.model_dump(exclude_unset=True)
+    # 要約が変わるなら、前の要約のベクトルを消す（docs/specs/embeddings.md EMB-10）。
+    #
+    # 消す理由:
+    #   残すと、検索で書き換える前の内容に当たる。NULL にしておけば、
+    #   作り直しのジョブ（route が積む）が終わるまで検索に出ないだけで済む。
+    # 同じ値を送ってきたときは消さない（EMB-11）。編集画面が全項目を送ってくる場合に、
+    # 要約を変えていないのに毎回作り直すことになるため
+    if "summary" in changes and changes["summary"] != conversation.summary:
+        conversation.summary_embedding = None
+    for field, value in changes.items():
         setattr(conversation, field, value)
     db.commit()
     db.refresh(conversation)
@@ -147,6 +157,8 @@ def set_conversation_audio_key(
     conversation.audio_key = audio_key
     conversation.transcript = None
     conversation.summary = None
+    # 要約のベクトルも前の要約から作ったものなので消す（EMB-09）
+    conversation.summary_embedding = None
     # 課題も前の録音の要約から作ったものなので、一緒に消す（PAIN-20）。
     #
     # 先に flush する理由:
@@ -195,3 +207,35 @@ def delete_conversation(db: Session, conversation: Conversation) -> None:
     """
     db.delete(conversation)
     db.commit()
+
+
+def list_conversations_missing_embeddings(db: Session) -> list[tuple[int, int]]:
+    """ベクトルを作る必要がある会話記録を、全ユーザーぶん返す（EMB-20）。
+
+    戻り値:
+        (会話記録の ID, 名刺の持ち主の ID) の一覧。ID の順。
+        持ち主はジョブを積むときの user_id にする（GET /jobs/{id} で本人が見られるように）。
+
+    対象（どちらかに当てはまるもの）:
+        - 要約が空白だけでなく、要約のベクトルが NULL（EMB-06 と同じ判定を SQL で行う）
+        - ベクトルが NULL の課題がある
+
+    全ユーザーを対象にする理由:
+        既にある会話記録のためのコマンド（運用者が流す）から呼ぶもので、
+        利用者のリクエストからは呼ばない。持ち主ごとの確認は要らない。
+    """
+    missing_pain_point = (
+        select(PainPoint.id)
+        .where(PainPoint.conversation_id == Conversation.id, PainPoint.embedding.is_(None))
+        .exists()
+    )
+    missing_summary = (func.trim(Conversation.summary) != "") & Conversation.summary_embedding.is_(
+        None
+    )
+    rows = db.execute(
+        select(Conversation.id, Card.owner_id)
+        .join(Card, Conversation.card_id == Card.id)
+        .where(missing_summary | missing_pain_point)
+        .order_by(Conversation.id)
+    ).all()
+    return [(conversation_id, owner_id) for conversation_id, owner_id in rows]
