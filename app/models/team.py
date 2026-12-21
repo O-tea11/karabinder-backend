@@ -1,6 +1,6 @@
 """チーム（teams）と、チームの所属（team_members）のモデル定義。
 
-仕様は docs/specs/team-sharing.md 第 2 章、理由は docs/32-team-sharing.md。
+仕様は docs/specs/team-sharing.md 第 2 章、理由は docs/33-team-sharing.md。
 """
 
 from datetime import datetime

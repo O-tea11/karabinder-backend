@@ -5,7 +5,7 @@
 | 対象 Issue | #74 会話と録音の共有範囲を分けて管理できるようにする |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-21 |
-| 関連 | 学習ドキュメント [32-team-sharing.md](../32-team-sharing.md)、[auth.md](./auth.md)、[conversations.md](./conversations.md)、[conversation-audio.md](./conversation-audio.md)、[conversation-notes-recordings.md](./conversation-notes-recordings.md)、[conversation-participants.md](./conversation-participants.md) |
+| 関連 | 学習ドキュメント [33-team-sharing.md](../33-team-sharing.md)、[auth.md](./auth.md)、[conversations.md](./conversations.md)、[conversation-audio.md](./conversation-audio.md)、[conversation-notes-recordings.md](./conversation-notes-recordings.md)、[conversation-participants.md](./conversation-participants.md) |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。
