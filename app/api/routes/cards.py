@@ -11,6 +11,7 @@
 """
 
 import uuid
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Response, UploadFile, status
@@ -21,6 +22,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.api.deps import CurrentUser, JobQueue, OwnedCard, StorageSettings, card_not_found
 from app.api.idempotency import Idempotency, RequiredIdempotency
 from app.core import storage
+from app.core.card_export import jst_day_range
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
 from app.crud import participant as crud_participant
@@ -109,6 +111,35 @@ def list_cards(
             examples=["展示会A"],
         ),
     ] = None,
+    industry: Annotated[
+        str | None,
+        Query(
+            max_length=100,
+            description=(
+                "業界。この業界の名刺だけを返す（完全一致。前後の空白は除く）。"
+                "空または未指定なら絞り込まない"
+            ),
+            examples=["製造"],
+        ),
+    ] = None,
+    # from は Python の予約語なので引数名にできない。alias でクエリパラメータの名前だけ from にする
+    # （書き出しの GET /exports/cards.csv と同じ名前。docs/specs/card-filters.md FILT-05）
+    met_from: Annotated[
+        date | None,
+        Query(
+            alias="from",
+            description="この日以降に会った名刺だけを返す（日本時間の日付。この日を含む）",
+            examples=["2026-12-01"],
+        ),
+    ] = None,
+    met_to: Annotated[
+        date | None,
+        Query(
+            alias="to",
+            description="この日までに会った名刺だけを返す（日本時間の日付。この日を含む）",
+            examples=["2026-12-31"],
+        ),
+    ] = None,
     limit: Annotated[
         int,
         Query(
@@ -168,8 +199,29 @@ def list_cards(
     # タグの名前は、付けるときと同じ正規化をしてから比べる（TAG-24）。
     # 正規化して空になる（空白だけ）なら絞り込まない（TAG-27。q と同じ扱い）
     tag_name = normalize_tag_name(tag) if tag is not None else ""
+
+    # 業界・会った期間（docs/specs/card-filters.md）。
+    #   業界は前後の空白を除き、空なら絞り込まない（FILT-04。q・tag と同じ扱い）。
+    #   期間の区切り方と逆の期間の扱いは、書き出しと同じにする（FILT-05・FILT-08）。
+    #   同じ期間を指定した一覧と CSV で、対象になる名刺がずれないように
+    industry_name = industry.strip() if industry is not None else ""
+    if met_from is not None and met_to is not None and met_from > met_to:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="from は to 以前の日付にしてください",
+        )
+    since, before = jst_day_range(met_from, met_to)
+
     cards = crud_card.list_cards(
-        db, owner_id=user.id, q=q, tag=tag_name or None, limit=limit, offset=offset
+        db,
+        owner_id=user.id,
+        q=q,
+        tag=tag_name or None,
+        industry=industry_name or None,
+        met_from=since,
+        met_before=before,
+        limit=limit,
+        offset=offset,
     )
     return [CardRead.model_validate(card) for card in cards]
 

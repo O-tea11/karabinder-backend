@@ -29,7 +29,7 @@ from app.models.card import Card
 from app.models.conversation import Conversation
 from app.models.conversation_participant import ConversationParticipant
 from app.models.pain_point import PainPoint
-from app.models.tag import CardTag, Tag
+from app.models.tag import CardTag, ConversationTag, Tag
 from app.schemas.card import CardCreate, CardUpdate
 
 
@@ -155,13 +155,23 @@ def list_cards(
     owner_id: int,
     q: str | None = None,
     tag: str | None = None,
+    industry: str | None = None,
+    met_from: datetime | None = None,
+    met_before: datetime | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> Sequence[Card]:
     """owner_id のユーザーの名刺を新しい順に取得する。q を渡すと氏名・よみ・会社名で絞り込む。
 
     tag を渡すと、その名前のタグが付いた名刺だけにする（docs/specs/tags.md TAG-24〜TAG-27）。
-    tag は正規化した後の名前を受け取る（app/schemas/tag.py の normalize_tag_name）。
+    名刺のタグに加えて、名刺が参加している会話のタグでも見つかる（docs/specs/card-filters.md
+    FILT-10）。tag は正規化した後の名前を受け取る（app/schemas/tag.py の normalize_tag_name）。
+
+    industry・met_from・met_before（docs/specs/card-filters.md）:
+        industry は完全一致（FILT-04）。met_from 以上・met_before 未満の met_at を持つ
+        会話記録に参加している名刺だけにする（FILT-06）。日本時間の日付からの変換は
+        app/core/card_export.py の jst_day_range が行う（書き出しと同じ区切り。FILT-05）。
+        条件はすべて AND でつなぐ（FILT-01）。
 
     検索（q）も持ち主の絞り込みの内側で行う:
         WHERE owner_id = ? AND (name ILIKE ? OR ...) の形になる。
@@ -249,13 +259,57 @@ def list_cards(
     #   タグの持ち主を条件に入れる理由（TAG-26）:
     #     名刺の持ち主で絞っているので結果は同じだが、「他のユーザーのタグを名前で探す」
     #     SQL にしないことで、読み手が持ち主の漏れを疑わなくて済む
+    # 会った期間の条件（FILT-05・FILT-06）。期間での絞り込みと、会話のタグを期間の中の
+    # 会話だけで見る（FILT-11）の両方で使う
+    period: list[ColumnElement[bool]] = []
+    if met_from is not None:
+        period.append(Conversation.met_at >= met_from)
+    if met_before is not None:
+        period.append(Conversation.met_at < met_before)
+
     if tag:
         tagged_card_ids = (
             select(CardTag.card_id)
             .join(Tag, Tag.id == CardTag.tag_id)
             .where(Tag.owner_id == owner_id, Tag.name == tag)
         )
-        stmt = stmt.where(Card.id.in_(tagged_card_ids))
+        # 会話のタグでも見つける（FILT-10）。期間を指定したときは期間の中の会話だけを見る
+        # （FILT-11）: 「11 月の会話で在庫の話をした」相手を、12 月 × 在庫管理 で出さないため。
+        #
+        # 名刺のタグに期間を掛けない理由:
+        #   名刺のタグは「その人について」の印で、いつの会話の話かを持っていない。
+        #   期間の条件そのもの（期間の中に会話があること）は下で別に掛かる
+        conversation_tagged_card_ids = (
+            select(ConversationParticipant.card_id)
+            .join(
+                ConversationTag,
+                ConversationTag.conversation_id == ConversationParticipant.conversation_id,
+            )
+            .join(Tag, Tag.id == ConversationTag.tag_id)
+            .join(Conversation, Conversation.id == ConversationParticipant.conversation_id)
+            .where(Tag.owner_id == owner_id, Tag.name == tag, *period)
+        )
+        stmt = stmt.where(
+            or_(Card.id.in_(tagged_card_ids), Card.id.in_(conversation_tagged_card_ids))
+        )
+
+    # 業界（FILT-04）。空白の除去と「空なら絞り込まない」は route で済ませてある
+    if industry:
+        stmt = stmt.where(Card.industry == industry)
+
+    # 会った期間（FILT-06・FILT-07）。期間の中の会話に参加している名刺だけにする。
+    #   会話記録が無い名刺は、この IN に入らないので返らない（登録日では代えない）。
+    #
+    #   last_met_at（並び順と応答）に期間を掛けない理由（FILT-09）:
+    #     書き出し（EXP-24）と違い、一覧の last_met_at は画面に「最後に会った日」として出る。
+    #     絞り込みを変えるたびに同じ人の「最後に会った日」が変わると、読み手が混乱する
+    if period:
+        met_card_ids = (
+            select(ConversationParticipant.card_id)
+            .join(Conversation, Conversation.id == ConversationParticipant.conversation_id)
+            .where(Conversation.owner_id == owner_id, *period)
+        )
+        stmt = stmt.where(Card.id.in_(met_card_ids))
 
     # q が None（指定なし）でも、空文字や空白だけでも絞り込まない。
     # 検索欄を空にした状態は「全件を見たい」であって、
