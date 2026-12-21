@@ -30,6 +30,7 @@ from app.models.person import Person
 from app.models.processing_step import ProcessingStep
 from app.models.recording import Recording
 from app.models.tag import CardTag, ConversationTag, Tag
+from app.models.team import Team, TeamMember
 from app.models.user import User
 
 # __all__ は「from app.models import * で何を公開するか」の指定。
@@ -57,5 +58,7 @@ __all__ = [
     "ProcessingStep",
     "Recording",
     "Tag",
+    "Team",
+    "TeamMember",
     "User",
 ]

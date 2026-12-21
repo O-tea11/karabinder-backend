@@ -16,6 +16,8 @@
 | search.py | 意味検索 (/search) |
 | clusters.py | 課題のグループ (/clusters) |
 | next_actions.py | 次のアクション (/conversations/{id}/next-actions と /next-actions) |
+| teams.py | チーム (/teams と /teams/me) |
+| team_conversations.py | 共有範囲 (/conversations/{id}/sharing) と /team/conversations |
 
 各ファイルで APIRouter を作り、このファイルの api_router にまとめて登録する。
 
@@ -47,6 +49,8 @@ from app.api.routes import (
     people,
     search,
     tags,
+    team_conversations,
+    teams,
     users,
 )
 
@@ -66,3 +70,5 @@ api_router.include_router(tags.router)
 api_router.include_router(search.router)
 api_router.include_router(clusters.router)
 api_router.include_router(next_actions.router)
+api_router.include_router(teams.router)
+api_router.include_router(team_conversations.router)

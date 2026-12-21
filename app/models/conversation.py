@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.embeddings import EMBEDDING_DIMENSIONS
@@ -41,6 +41,19 @@ class Conversation(Base):
     """ある名刺の相手と話した 1 回ぶんの記録。"""
 
     __tablename__ = "conversations"
+    __table_args__ = (
+        # 共有範囲は決まった 2 つの値だけ（#74。docs/specs/team-sharing.md §2.3）
+        CheckConstraint("share_scope IN ('private', 'team')", name="share_scope"),
+        CheckConstraint(
+            "recording_share_scope IN ('private', 'team')", name="recording_share_scope"
+        ),
+        # 会話を共有せずに録音だけを共有する状態を、DB でも作れないようにする（TEAM-04）。
+        # API（TEAM-14）だけで止めると、別の経路（ジョブ・手での修正）で作れてしまう
+        CheckConstraint(
+            "recording_share_scope = 'private' OR share_scope = 'team'",
+            name="recording_needs_conversation",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
@@ -116,6 +129,22 @@ class Conversation(Base):
     #
     # Text にする理由は transcript と同じ（CONV-02）。長さを決められない
     note: Mapped[str | None] = mapped_column(Text, default=None)
+
+    # 会話の共有範囲（#74。docs/specs/team-sharing.md TEAM-03）。
+    #   private … 自分のみ（既定。今までの「本人だけが見られる」）
+    #   team    … 同じチームのメンバーが、チーム用の API で読める
+    # server_default を付ける理由: 既にある会話を、マイグレーションで private にする
+    share_scope: Mapped[str] = mapped_column(
+        String(16), server_default="private", default="private"
+    )
+
+    # 録音（と、録音から作った文字起こし）の共有範囲（TEAM-04・TEAM-21）。
+    # 会話と別に持つ理由:
+    #   要約やメモは見せてよいが、相手の声そのもの（と、その一字一句）は見せたくない、
+    #   という使い分けを Issue #74 が求めている
+    recording_share_scope: Mapped[str] = mapped_column(
+        String(16), server_default="private", default="private"
+    )
 
     # 文字起こしの全文。任意（Phase 4 の時点では手入力・Phase 5 以降で自動生成）。
     # 要約だけでなく全文も残すのは、要約が取りこぼした細部を
