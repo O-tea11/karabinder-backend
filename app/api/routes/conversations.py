@@ -51,12 +51,14 @@ from app.core.embeddings import has_summary_text
 from app.core.ollama import OllamaError
 from app.crud import conversation as crud_conversation
 from app.crud import participant as crud_participant
+from app.crud import processing as crud_processing
 from app.crud import recording as crud_recording
 from app.crud.participant import CardVanishedError
 from app.crud.recording import PositionTakenError
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.conversation import Conversation
+from app.models.processing_step import ProcessingStepName
 from app.schemas.conversation import (
     ConversationCreate,
     ConversationRead,
@@ -67,6 +69,7 @@ from app.schemas.conversation import (
     with_card_context,
 )
 from app.schemas.draft_message import DraftMessageCreate, DraftMessageRead
+from app.schemas.processing import ProcessingRead, StepRead
 from app.workers.queue import enqueue
 from app.workers.tasks.embeddings import embed_conversation
 from app.workers.tasks.transcribe import (
@@ -444,11 +447,15 @@ def upload_conversation_audio(
     #   利用者は「文字起こしを待っている」と思い込んでしまう。
     #   キーは会話記録ごとに決まっているので、同じ録音を送り直せば
     #   上書きして積み直せる（やり直しが安全）。
+    # 受け付けを記録してからジョブを積む（#70。PROC-10）。
+    # 先に積むと、ジョブが running を書こうとしたときに行がまだ無い
+    attempt = crud_processing.mark_queued(db, updated.id, ProcessingStepName.TRANSCRIPTION)
     try:
         job = enqueue(
             transcribe_conversation,
             updated.id,
             user.id,
+            attempt,
             user_id=user.id,
             timeout=TRANSCRIBE_TIMEOUT_SECONDS,
             queue=queue,
@@ -598,11 +605,13 @@ def _enqueue_transcription_if_complete(
     """
     if crud_recording.count_recordings(db, conversation.id) < conversation.recording_count:
         return
+    attempt = crud_processing.mark_queued(db, conversation.id, ProcessingStepName.TRANSCRIPTION)
     try:
         job = enqueue(
             transcribe_conversation,
             conversation.id,
             user.id,
+            attempt,
             user_id=user.id,
             timeout=TRANSCRIBE_TIMEOUT_SECONDS,
             queue=queue,
@@ -616,6 +625,35 @@ def _enqueue_transcription_if_complete(
         "文字起こしのジョブを積みました（録音がそろいました）: job=%s / conversation=%s",
         job.id,
         conversation.id,
+    )
+
+
+@router.get(
+    "/conversations/{conversation_id}/processing",
+    responses=_CONVERSATION_NOT_FOUND,
+)
+def get_processing(conversation: OwnedConversation, db: DbSession) -> ProcessingRead:
+    """会話ごとの AI 処理の進捗を返す（#70。PROC-20）。
+
+    会話 ID から引ける形にした理由:
+        ジョブの状態照会（GET /jobs/{job_id}）は、端末がジョブ ID を
+        覚えている必要がある。アプリを再起動すると分からなくなり、
+        RQ はジョブの情報を一定時間しか残さない。
+        会話 ID から引ければ、いつでも「どこまで進んだか」を答えられる。
+
+    状態を変えない理由（PROC-28）:
+        端末は数秒おきに呼ぶ。取得のたびに何かを書き換えると、
+        見ているだけで状態が進んでしまう。
+
+    blocked と skipped を保存していない理由（PROC-04）:
+        「前の工程の待ち」「対象外」は、他の場所（前の工程の状態・録音の有無・
+        参加名刺の有無）から決まる。保存すると二重に持つことになり、
+        どちらが正かを決める必要が出る。ここで組み立てる。
+    """
+    steps = crud_processing.build_processing_read(db, conversation)
+    return ProcessingRead(
+        conversation_id=conversation.id,
+        steps={name: StepRead.model_validate(step) for name, step in steps.items()},
     )
 
 

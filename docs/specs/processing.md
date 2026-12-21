@@ -116,7 +116,7 @@
 | 材料はあるが、まだ受け付けていない | `queued` 相当ではなく `blocked` とする（`PROC-23`） |
 
 - **PROC-22** 対象外（`skipped`）は次の場合とする。
-  - `transcription`: 録音が 1 本も無い（`recording_count` が 0 かつ `audio_key` が無い）。メモだけの会話がこれにあたる。
+  - `transcription`: 録音が 1 本も無く（`recording_count` が 0 かつ `audio_key` が無い）、文字起こしも無い。メモだけの会話がこれにあたる。手で入れた文字起こしがある場合は `done` とする（`PROC-24` が優先。実装時に明確化）。
   - `summary`: 文字起こしが無く、これから作られる見込みも無い（`transcription` が `skipped` で、`transcript` も空）。
   - `pain_points` / `classification`: 要約が無く、これから作られる見込みも無い（`summary` が `skipped` で、`summary` も空）。
   - `classification`: 参加名刺が 1 枚も無い（付ける相手がいない）。
@@ -194,3 +194,4 @@
 | 日付 | 内容 |
 |---|---|
 | 2026-12-20 | 初版（#70） |
+| 2026-12-21 | 実装時に明確化: 録音が無くても手入力の文字起こしがあれば `transcription` は `done`（`PROC-22` より `PROC-24` が優先）（#70） |
