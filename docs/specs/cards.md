@@ -113,6 +113,9 @@
 | クエリ | 型 | 既定 | 範囲 |
 |---|---|---|---|
 | `q` | string | なし | 100 文字以内（第 6 章） |
+| `tag` | string | なし | 50 文字以内（[tags.md](./tags.md) `TAG-24`） |
+| `industry` | string | なし | 100 文字以内（[card-filters.md](./card-filters.md) `FILT-04`） |
+| `from`・`to` | date | なし | 日本時間の日付。両端を含む（[card-filters.md](./card-filters.md) `FILT-05`） |
 | `limit` | integer | 50 | 1〜100 |
 | `offset` | integer | 0 | 0 以上 |
 
@@ -263,3 +266,4 @@
 | 2026-12-08 | #17: 第 10 章（持ち主）を追加。全エンドポイントをログイン必須にし、他のユーザーの名刺は 404。第 2 章に `owner_id`、各章の応答に 401 を追加 |
 | 2026-12-08 | #19: `image_url` 列を `image_key` に変え、入力から外す。出力の `image_url` は API が組み立てる。削除で画像も消す（詳細は card-image.md） |
 | 2026-12-15 | #28: §3.1 に `tags` の出力と `?tag=` の絞り込みを追記（詳細は tags.md） |
+| 2026-12-21 | #72: 一覧に業界（`industry`）と会った期間（`from`・`to`）の絞り込みを追加（詳細は [card-filters.md](./card-filters.md)） |
