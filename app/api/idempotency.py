@@ -30,13 +30,16 @@ from app.crud import card as crud_card
 from app.crud import conversation as crud_conversation
 from app.crud import idempotency as crud_idempotency
 from app.crud import note as crud_note
+from app.crud import processing as crud_processing
 from app.crud.idempotency import ClaimResult
 from app.db.session import DbSession
 from app.models.conversation import Conversation
 from app.models.recording import Recording
 from app.schemas.card import CardRead
+from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
 from app.schemas.conversation import ConversationRead, RecordingRead
 from app.schemas.note import NoteRead
+from app.schemas.processing import ProcessingRead, StepRead
 
 # 「処理中」に返す待ち時間（秒。IDEM-14）
 RETRY_AFTER_SECONDS = 1
@@ -64,12 +67,50 @@ _LOADERS: dict[str, Callable[[Session, int, int], BaseModel | None]] = {
         if (recording := _owned_recording(db, resource_id, owner_id)) is not None
         else None
     ),
+    # 再送に「作られたもの」ではなく“状態”を返すエンドポイント（#70 の再実行）。
+    #
+    # 種類を分ける理由（セルフレビューで気づいた）:
+    #   再実行の応答は ProcessingRead / CardOcrRead で、会話や名刺そのものではない。
+    #   kind を "conversation" / "card" にしていたため、同じキーの再送で
+    #   まったく違う形の本文（ConversationRead / CardRead）が返っていた。
+    "processing": lambda db, resource_id, owner_id: _processing_read(db, resource_id, owner_id),
+    "card_ocr": lambda db, resource_id, owner_id: _card_ocr_read(db, resource_id, owner_id),
     "note": lambda db, resource_id, owner_id: (
         NoteRead.model_validate(note)
         if (note := crud_note.get_note(db, resource_id, owner_id=owner_id)) is not None
         else None
     ),
 }
+
+
+def _processing_read(db: Session, conversation_id: int, owner_id: int) -> BaseModel | None:
+    """工程の状態を読み直す（#70 の再実行の再送。PROC-31）。
+
+    会話そのものではなく状態を返す理由:
+        このエンドポイントの応答は ProcessingRead。再送でも同じ形を返さないと、
+        クライアントが解釈できない（IDEM-16 は「ID から読み直す」であって
+        「会話を返す」ではない）。
+    """
+    conversation = crud_conversation.get_conversation(db, conversation_id, owner_id=owner_id)
+    if conversation is None:
+        return None
+    steps = crud_processing.build_processing_read(db, conversation)
+    return ProcessingRead(
+        conversation_id=conversation.id,
+        steps={name: StepRead.model_validate(step) for name, step in steps.items()},
+    )
+
+
+def _card_ocr_read(db: Session, card_id: int, owner_id: int) -> BaseModel | None:
+    """OCR の状態を読み直す（#70 の OCR の再試行の再送。PROC-42）。
+
+    OCR を一度もしていない名刺は None を返す（GET /cards/{id}/ocr の 404 と同じ扱い）。
+    """
+    card = crud_card.get_card(db, card_id, owner_id=owner_id)
+    if card is None or card.ocr_status is None:
+        return None
+    draft = CardOcrDraft.model_validate(card.ocr_draft) if card.ocr_draft is not None else None
+    return CardOcrRead.model_validate({"status": card.ocr_status, "draft": draft})
 
 
 def _owned_recording(db: Session, recording_id: int, owner_id: int) -> Recording | None:

@@ -289,3 +289,64 @@ def test_another_users_card_is_404(
     )
 
     assert response.status_code == 404, response.text
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_resending_a_retry_returns_the_same_shape(
+    auth_client: TestClient, failed_summary: int, quiet_queue: list[tuple[object, ...]]
+) -> None:
+    """同じキーの再送でも、工程の状態の形で返ること（T-30・PROC-31）。
+
+    冪等キーの再送は「作られたものを ID から読み直す」仕組み（IDEM-16）なので、
+    kind を "conversation" にしていたときは ConversationRead が返っていた
+    （セルフレビューで気づいた）。キーを必須にした意味が無くなる。
+    """
+    headers = _key()
+
+    first = _retry(auth_client, failed_summary, headers=headers)
+    second = _retry(auth_client, failed_summary, headers=headers)
+
+    assert first.status_code == 202, first.text  # type: ignore[attr-defined]
+    assert second.status_code == 202, second.text  # type: ignore[attr-defined]
+    assert set(second.json()) == {"conversation_id", "steps"}  # type: ignore[attr-defined]
+    assert second.json()["steps"]["summary"]["status"] == "queued"  # type: ignore[attr-defined]
+    # 積まれるのは 1 回だけ
+    assert len(quiet_queue) == 1
+
+
+def test_resending_an_ocr_retry_returns_the_ocr_state(
+    auth_client: TestClient, failed_ocr: int, quiet_card_queue: list[tuple[object, ...]]
+) -> None:
+    """OCR の再試行も、同じキーの再送で OCR の状態の形で返ること（T-31・PROC-42）。"""
+    headers = _key()
+
+    first = auth_client.post(f"/cards/{failed_ocr}/ocr/retry", headers=headers)
+    second = auth_client.post(f"/cards/{failed_ocr}/ocr/retry", headers=headers)
+
+    assert first.status_code == 202, first.text
+    assert second.status_code == 202, second.text
+    assert set(second.json()) == {"status", "draft"}
+    assert len(quiet_card_queue) == 1
+
+
+def test_an_ocr_retry_that_cannot_be_queued_is_503(
+    auth_client: TestClient, failed_ocr: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OCR の再試行で積めなければ 503 になること（T-32・PROC-33 と揃える）。
+
+    202 を返すと、何も動いていないのにクライアントがポーリングを始める
+    （セルフレビューで気づいた）。
+    """
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(cards_routes, "enqueue", broken)
+
+    response = auth_client.post(f"/cards/{failed_ocr}/ocr/retry", headers=_key())
+
+    assert response.status_code == 503, response.text
+    # 失敗のままなので、もう一度やり直せる
+    assert auth_client.get(f"/cards/{failed_ocr}/ocr").json()["status"] == "failed"

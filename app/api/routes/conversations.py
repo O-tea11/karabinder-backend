@@ -794,8 +794,12 @@ def retry_processing(
         payload.step.value,
         attempt,
     )
+    # kind を "processing" にする理由（セルフレビューで気づいた）:
+    #   再送に返すのはこのエンドポイントの応答（工程の状態）であって、
+    #   会話そのものではない。"conversation" にすると、同じキーの再送で
+    #   ConversationRead が返ってしまう
     idempotency.complete(
-        kind="conversation",
+        kind="processing",
         resource_id=conversation.id,
         response_status=status.HTTP_202_ACCEPTED,
     )

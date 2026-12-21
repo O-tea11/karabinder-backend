@@ -510,14 +510,22 @@ def retry_card_ocr(
             detail=f"いまやり直せません（状態: {card.ocr_status or 'なし'}）",
         )
 
-    _enqueue_card_ocr(db, card, queue=queue)
-    idempotency.complete(kind="card", resource_id=card.id, response_status=status.HTTP_202_ACCEPTED)
+    if not _enqueue_card_ocr(db, card, queue=queue):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="やり直しの受け付けに失敗しました（時間をおいて試してください）",
+        )
+    # kind を "card_ocr" にする理由は会話の工程の再実行と同じ
+    # （再送に返すのは OCR の状態であって、名刺そのものではない）
+    idempotency.complete(
+        kind="card_ocr", resource_id=card.id, response_status=status.HTTP_202_ACCEPTED
+    )
     db.refresh(card)
     draft = CardOcrDraft.model_validate(card.ocr_draft) if card.ocr_draft is not None else None
     return CardOcrRead.model_validate({"status": card.ocr_status, "draft": draft})
 
 
-def _enqueue_card_ocr(db: DbSession, card: Card, *, queue: JobQueue) -> None:
+def _enqueue_card_ocr(db: DbSession, card: Card, *, queue: JobQueue) -> bool:
     """名刺画像の OCR のジョブを積む（docs/specs/card-ocr.md OCR-05、06）。
 
     ジョブ ID を先に作り、名刺に記録してから積む理由は crud_card.start_card_ocr を参照。
@@ -528,6 +536,12 @@ def _enqueue_card_ocr(db: DbSession, card: Card, *, queue: JobQueue) -> None:
         画像の保存はもう成功しているので、アップロード自体は 200 で返す（OCR-06）。
         OCR だけを「失敗」にしておき、利用者は手で入力するか、撮り直して再度試せる。
         503 にすると「画像の保存に失敗した」と誤解され、撮り直しを繰り返させてしまう。
+
+    戻り値（#70 で追加）:
+        積めたかどうか。アップロードの側は見ない（上のとおり 200 で返す）が、
+        OCR の再試行（POST /cards/{card_id}/ocr/retry）は、積めなければ 503 を返す。
+        やり直しを押したのに何も起きないまま 202 が返ると、
+        クライアントは終わらないポーリングを始めてしまう（PROC-33 と揃える）。
     """
     job_id = str(uuid.uuid4())
     crud_card.start_card_ocr(db, card, job_id)
@@ -536,6 +550,8 @@ def _enqueue_card_ocr(db: DbSession, card: Card, *, queue: JobQueue) -> None:
     except RedisError:
         crud_card.update_card_ocr(db, card.id, job_id, status="failed")
         db.refresh(card)
+        return False
+    return True
 
 
 @router.get(
