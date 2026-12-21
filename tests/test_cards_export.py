@@ -597,3 +597,11 @@ def test_export_tags_select_count_does_not_grow(auth_client: TestClient) -> None
     five = _export_selects(auth_client)
 
     assert len(five) == len(one)
+
+
+def test_period_to_last_possible_date(auth_client: TestClient) -> None:
+    """to=9999-12-31（date の最大）でも 500 にならず、上限なしと同じになること（EXP-21）。"""
+    card_id = _create_card(auth_client, "会った人")
+    _add_conversation(auth_client, card_id, "2026-12-15T10:00:00+09:00")
+
+    assert _ids(_export_rows(auth_client, to="9999-12-31")) == [card_id]

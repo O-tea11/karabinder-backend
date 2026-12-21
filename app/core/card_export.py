@@ -76,11 +76,16 @@ def jst_day_range(start: date | None, end: date | None) -> tuple[datetime | None
         日本時間の朝 0〜9 時に会った記録が前日の扱いになり、CSV に出る日付と食い違う。
 
     None（指定なし）はそのまま None を返す。
+
+    end が date の最大（9999-12-31）のときに None を返す理由:
+        翌日の 10000-01-01 は Python の date で表せず、OverflowError で 500 になる。
+        「9999-12-31 まで」は上限なしと同じなので、未満の側を付けない
+        （「上限なし」のつもりで遠い未来の日付を送るクライアントがありうる）。
     """
     since = None if start is None else datetime.combine(start, time.min, tzinfo=JST)
-    before = (
-        None if end is None else datetime.combine(end + timedelta(days=1), time.min, tzinfo=JST)
-    )
+    if end is None or end == date.max:
+        return since, None
+    before = datetime.combine(end + timedelta(days=1), time.min, tzinfo=JST)
     return since, before
 
 
