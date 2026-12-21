@@ -1,7 +1,7 @@
 """add next actions
 
 Revision ID: 1edfe07456ae
-Revises: ed941ec73e99
+Revises: 528fac22f3d1
 Create Date: 2026-12-21 11:25:03.944024
 
 upgrade()   : このマイグレーションを適用したときに実行される（alembic upgrade head）
@@ -21,7 +21,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "1edfe07456ae"
-down_revision: str | Sequence[str] | None = "ed941ec73e99"
+down_revision: str | Sequence[str] | None = "528fac22f3d1"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
