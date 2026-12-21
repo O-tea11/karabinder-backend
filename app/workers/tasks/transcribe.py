@@ -28,9 +28,12 @@ from redis.exceptions import RedisError
 
 from app.core import storage
 from app.core.config import get_settings
+from app.crud.processing import mark_queued
 from app.crud.recording import list_recordings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.models.processing_step import ProcessingStepName
+from app.workers.processing import mark_done, mark_failed, track
 from app.workers.queue import enqueue
 from app.workers.tasks.summarize import (
     SUMMARIZE_TIMEOUT_SECONDS,
@@ -81,7 +84,25 @@ TRANSCRIBE_TIMEOUT_SECONDS = 2 * 60 * 60
 _SUFFIX = ".audio"
 
 
-def transcribe_conversation(conversation_id: int, user_id: int) -> str:
+def transcribe_conversation(conversation_id: int, user_id: int, attempt: int | None = None) -> str:
+    """文字起こしのジョブ。工程の状態を記録しながら本体を動かす（#70。PROC-11）。
+
+    本体（_run_transcribe_conversation）と分けている理由:
+        running にする・失敗したら failed にする、は 文字起こしそのものとは別の仕事。
+        本体の中に混ぜると、どこまでが文字起こしの処理か読みづらくなる。
+        with で囲めば、途中で return しても例外で抜けても記録が残る。
+
+    attempt について（PROC-13）:
+        積んだ側が渡す試行番号。行の番号と違うジョブは「古い試行」なので、
+        状態を書き換えない。渡されない場合（手で積んだとき）は番号を見ない。
+    """
+    with track(conversation_id, ProcessingStepName.TRANSCRIPTION, attempt=attempt):
+        return _run_transcribe_conversation(conversation_id, user_id, attempt)
+
+
+def _run_transcribe_conversation(
+    conversation_id: int, user_id: int, attempt: int | None = None
+) -> str:
     """会話記録の録音を文字起こしし、transcript に保存する。
 
     戻り値:
@@ -197,6 +218,9 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
             return "すでに文字起こしがあるため保存しませんでした"
         conversation.transcript = text
         db.commit()
+    # 保存できたところで done にする（PROC-11）。
+    # 動き終わっただけでは done にしない（結果が入っていないことがあるため）
+    mark_done(conversation_id, ProcessingStepName.TRANSCRIPTION, attempt=attempt)
 
     logger.info("文字起こしを保存しました: id=%s / %d 文字", conversation_id, len(text))
 
@@ -210,11 +234,16 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
     #   worker には FastAPI の依存関係が無い（JOB-12 の差し替えが使えない）。
     #   設定を渡しておくと、テストがこのモジュールの get_settings を差し替えるだけで、
     #   テスト用の Redis（DB 15）に積ませられる。
+    # 要約の受け付けも記録する（PROC-10）。
+    # 積む直前に書くので、ジョブが動き出したときには行がある
+    with SessionLocal() as db:
+        summary_attempt = mark_queued(db, conversation_id, ProcessingStepName.SUMMARY)
     try:
         enqueue(
             summarize_conversation,
             conversation_id,
             user_id,
+            summary_attempt,
             user_id=user_id,
             timeout=SUMMARIZE_TIMEOUT_SECONDS,
             settings=settings,
@@ -222,6 +251,10 @@ def transcribe_conversation(conversation_id: int, user_id: int) -> str:
     except RedisError:
         # 文字起こしの保存は終わっているので、ジョブ全体は成功として扱う。
         # 要約は `uv run python -m app.workers.tasks.summarize <ID> <ユーザーID>` で積み直せる
+        #
+        # 積めなかった工程を queued のままにしない（#70。セルフレビューで気づいた）:
+        #   「誰も積んでいないのに待機中」になり、画面が待ち続ける（PROC-23）
+        mark_failed(conversation_id, ProcessingStepName.SUMMARY, attempt=summary_attempt)
         logger.exception("要約のジョブを積めませんでした: id=%s", conversation_id)
         return f"{len(text)} 文字（要約のジョブは積めませんでした）"
 

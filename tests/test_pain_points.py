@@ -623,7 +623,9 @@ def test_summary_job_enqueues_the_pain_points_job(
 
     jobs = _pain_point_jobs(job_settings)
     assert len(jobs) == 1
-    assert jobs[0].args == (conversation_id, logged_in_user.id)
+    # 第 3 引数は工程の試行番号（#70。PROC-13）。ジョブは自分の番号を持って動き、
+    # 行の番号と違えば状態を書き換えない（古い試行が新しい状態を上書きしない）
+    assert jobs[0].args == (conversation_id, logged_in_user.id, 1)
     assert jobs[0].meta["user_id"] == logged_in_user.id
 
 

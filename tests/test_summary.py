@@ -473,7 +473,9 @@ def test_job_enqueues_the_classify_job(
     ]
     assert len(jobs) == 1
     job = jobs[0]
-    assert job.args == (conversation_id, logged_in_user.id)
+    # 第 3 引数は工程の試行番号（#70。PROC-13）。ジョブは自分の番号を持って動き、
+    # 行の番号と違えば状態を書き換えない（古い試行が新しい状態を上書きしない）
+    assert job.args == (conversation_id, logged_in_user.id, 1)
     # 積んだ人を引き継ぐ（JOB-03。これが無いと誰も結果を見られない）
     assert job.meta["user_id"] == logged_in_user.id
     assert job.timeout == classify_task.CLASSIFY_TIMEOUT_SECONDS

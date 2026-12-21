@@ -23,8 +23,11 @@ from redis.exceptions import RedisError
 
 from app.core.config import get_settings
 from app.core.summarize import summarize_transcript
+from app.crud.processing import mark_queued
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.models.processing_step import ProcessingStepName
+from app.workers.processing import mark_done, mark_failed, track
 from app.workers.queue import enqueue
 from app.workers.tasks.classify import (
     CLASSIFY_TIMEOUT_SECONDS,
@@ -49,7 +52,25 @@ logger = logging.getLogger(__name__)
 SUMMARIZE_TIMEOUT_SECONDS = 60 * 60
 
 
-def summarize_conversation(conversation_id: int, user_id: int) -> str:
+def summarize_conversation(conversation_id: int, user_id: int, attempt: int | None = None) -> str:
+    """要約のジョブ。工程の状態を記録しながら本体を動かす（#70。PROC-11）。
+
+    本体（_run_summarize_conversation）と分けている理由:
+        running にする・失敗したら failed にする、は 要約そのものとは別の仕事。
+        本体の中に混ぜると、どこまでが要約の処理か読みづらくなる。
+        with で囲めば、途中で return しても例外で抜けても記録が残る。
+
+    attempt について（PROC-13）:
+        積んだ側が渡す試行番号。行の番号と違うジョブは「古い試行」なので、
+        状態を書き換えない。渡されない場合（手で積んだとき）は番号を見ない。
+    """
+    with track(conversation_id, ProcessingStepName.SUMMARY, attempt=attempt):
+        return _run_summarize_conversation(conversation_id, user_id, attempt)
+
+
+def _run_summarize_conversation(
+    conversation_id: int, user_id: int, attempt: int | None = None
+) -> str:
     """会話記録の文字起こしを要約し、summary に保存する。
 
     戻り値:
@@ -102,6 +123,7 @@ def summarize_conversation(conversation_id: int, user_id: int) -> str:
             return "すでに要約があるため保存しませんでした"
         conversation.summary = summary
         db.commit()
+    mark_done(conversation_id, ProcessingStepName.SUMMARY, attempt=attempt)
 
     logger.info("要約を保存しました: id=%s / %d 文字", conversation_id, len(summary))
 
@@ -120,22 +142,38 @@ def summarize_conversation(conversation_id: int, user_id: int) -> str:
     # 1 つずつ try にする理由:
     #   片方を積めなかったからといって、もう片方まで積まないと、直す手間が増えるだけになる
     not_enqueued: list[str] = []
+    with SessionLocal() as db:
+        classification_attempt = mark_queued(db, conversation_id, ProcessingStepName.CLASSIFICATION)
     try:
         enqueue(
             classify_conversation,
             conversation_id,
             user_id,
+            classification_attempt,
             user_id=user_id,
             timeout=CLASSIFY_TIMEOUT_SECONDS,
             settings=settings,
         )
     except RedisError:
+        mark_failed(
+            conversation_id, ProcessingStepName.CLASSIFICATION, attempt=classification_attempt
+        )
         logger.exception("推定のジョブを積めませんでした: id=%s", conversation_id)
         not_enqueued.append("推定")
+    with SessionLocal() as db:
+        pain_points_attempt = mark_queued(db, conversation_id, ProcessingStepName.PAIN_POINTS)
     try:
         # 時間の上限は既定のまま（PAIN-14）
-        enqueue(extract_pain_points, conversation_id, user_id, user_id=user_id, settings=settings)
+        enqueue(
+            extract_pain_points,
+            conversation_id,
+            user_id,
+            pain_points_attempt,
+            user_id=user_id,
+            settings=settings,
+        )
     except RedisError:
+        mark_failed(conversation_id, ProcessingStepName.PAIN_POINTS, attempt=pain_points_attempt)
         logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
         not_enqueued.append("課題の抽出")
     if not_enqueued:

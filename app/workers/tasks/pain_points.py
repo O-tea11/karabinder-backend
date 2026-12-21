@@ -28,13 +28,31 @@ from app.core.pain_points import extract_pain_points_from_summary
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.models.pain_point import PainPoint
+from app.models.processing_step import ProcessingStepName
+from app.workers.processing import mark_done, track
 from app.workers.queue import enqueue
 from app.workers.tasks.embeddings import embed_conversation
 
 logger = logging.getLogger(__name__)
 
 
-def extract_pain_points(conversation_id: int, user_id: int) -> str:
+def extract_pain_points(conversation_id: int, user_id: int, attempt: int | None = None) -> str:
+    """課題の抽出のジョブ。工程の状態を記録しながら本体を動かす（#70。PROC-11）。
+
+    本体（_run_extract_pain_points）と分けている理由:
+        running にする・失敗したら failed にする、は 課題の抽出そのものとは別の仕事。
+        本体の中に混ぜると、どこまでが課題の抽出の処理か読みづらくなる。
+        with で囲めば、途中で return しても例外で抜けても記録が残る。
+
+    attempt について（PROC-13）:
+        積んだ側が渡す試行番号。行の番号と違うジョブは「古い試行」なので、
+        状態を書き換えない。渡されない場合（手で積んだとき）は番号を見ない。
+    """
+    with track(conversation_id, ProcessingStepName.PAIN_POINTS, attempt=attempt):
+        return _run_extract_pain_points(conversation_id, user_id, attempt)
+
+
+def _run_extract_pain_points(conversation_id: int, user_id: int, attempt: int | None = None) -> str:
     """会話記録の要約から課題を抜き出し、pain_points を入れ替える。
 
     戻り値:
@@ -121,6 +139,7 @@ def extract_pain_points(conversation_id: int, user_id: int) -> str:
         db.commit()
 
     logger.info("課題を保存しました: id=%s / %d 件", conversation_id, len(points))
+    mark_done(conversation_id, ProcessingStepName.PAIN_POINTS, attempt=attempt)
 
     # ベクトルのジョブを積む（EMB-12）。
     #

@@ -25,6 +25,8 @@ from app.crud import conversation as crud_conversation
 from app.crud import tag as crud_tag
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
+from app.models.processing_step import ProcessingStepName
+from app.workers.processing import mark_done, track
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +38,25 @@ logger = logging.getLogger(__name__)
 CLASSIFY_TIMEOUT_SECONDS = 30 * 60
 
 
-def classify_conversation(conversation_id: int, user_id: int) -> str:
+def classify_conversation(conversation_id: int, user_id: int, attempt: int | None = None) -> str:
+    """業界とタグの推定のジョブ。工程の状態を記録しながら本体を動かす（#70。PROC-11）。
+
+    本体（_run_classify_conversation）と分けている理由:
+        running にする・失敗したら failed にする、は 業界とタグの推定そのものとは別の仕事。
+        本体の中に混ぜると、どこまでが業界とタグの推定の処理か読みづらくなる。
+        with で囲めば、途中で return しても例外で抜けても記録が残る。
+
+    attempt について（PROC-13）:
+        積んだ側が渡す試行番号。行の番号と違うジョブは「古い試行」なので、
+        状態を書き換えない。渡されない場合（手で積んだとき）は番号を見ない。
+    """
+    with track(conversation_id, ProcessingStepName.CLASSIFICATION, attempt=attempt):
+        return _run_classify_conversation(conversation_id, user_id, attempt)
+
+
+def _run_classify_conversation(
+    conversation_id: int, user_id: int, attempt: int | None = None
+) -> str:
     """会話記録の要約から業界とタグを推定し、名刺に反映する。
 
     戻り値:
@@ -101,6 +121,7 @@ def classify_conversation(conversation_id: int, user_id: int) -> str:
                 industry_set += 1
             attached += crud_tag.attach_tags_automatically(db, card, result.tags)
         crud_conversation.mark_conversation_classified(db, conversation)
+    mark_done(conversation_id, ProcessingStepName.CLASSIFICATION, attempt=attempt)
 
     logger.info(
         "推定を反映しました: id=%s / タグ %d 個 / 業界を入れた名刺 %d 枚",
