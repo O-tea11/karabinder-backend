@@ -1,6 +1,6 @@
 """次のアクション（next_actions テーブル）のモデル定義。
 
-仕様は docs/specs/next-actions.md 第 2 章、理由は docs/31-next-actions.md。
+仕様は docs/specs/next-actions.md 第 2 章、理由は docs/32-next-actions.md。
 """
 
 from datetime import date, datetime
