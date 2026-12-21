@@ -38,6 +38,7 @@
 | [会話ごとのメモと複数の録音](./conversation-notes-recordings.md) | #69 | レビュー待ち |
 | [AI 処理の進捗と再実行](./processing.md) | #70 | 作業中 |
 | [業界・タグ・会った期間での名刺の絞り込み](./card-filters.md) | #72 | レビュー待ち |
+| [次のアクション（期限・完了状態）](./next-actions.md) | #73 | レビュー待ち |
 
 ## 書き方
 
