@@ -23,6 +23,7 @@
 """
 
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Response, UploadFile, status
@@ -70,8 +71,12 @@ from app.schemas.conversation import (
 )
 from app.schemas.draft_message import DraftMessageCreate, DraftMessageRead
 from app.schemas.processing import ProcessingRead, StepRead
-from app.workers.queue import enqueue
+from app.schemas.processing_retry import ProcessingRetryCreate
+from app.workers.queue import JOB_TIMEOUT_SECONDS, enqueue
+from app.workers.tasks.classify import CLASSIFY_TIMEOUT_SECONDS, classify_conversation
 from app.workers.tasks.embeddings import embed_conversation
+from app.workers.tasks.pain_points import extract_pain_points
+from app.workers.tasks.summarize import SUMMARIZE_TIMEOUT_SECONDS, summarize_conversation
 from app.workers.tasks.transcribe import (
     TRANSCRIBE_TIMEOUT_SECONDS,
     transcribe_conversation,
@@ -684,6 +689,120 @@ def get_processing(conversation: OwnedConversation, db: DbSession) -> Processing
     return ProcessingRead(
         conversation_id=conversation.id,
         steps={name: StepRead.model_validate(step) for name, step in steps.items()},
+    )
+
+
+# 工程ごとの「積むもの」（#70。PROC-30）。
+#
+# 辞書にしている理由:
+#   route の中で if を 4 つ並べると、工程を足したときに書き換える場所が増える。
+#   「工程 → ジョブと時間の上限」の対応をここにまとめておく。
+_RETRY_JOBS: dict[ProcessingStepName, tuple[Callable[..., str], int]] = {
+    ProcessingStepName.TRANSCRIPTION: (transcribe_conversation, TRANSCRIBE_TIMEOUT_SECONDS),
+    ProcessingStepName.SUMMARY: (summarize_conversation, SUMMARIZE_TIMEOUT_SECONDS),
+    # 課題の抽出は時間の上限を既定のままにする（PAIN-14）
+    ProcessingStepName.PAIN_POINTS: (extract_pain_points, JOB_TIMEOUT_SECONDS),
+    ProcessingStepName.CLASSIFICATION: (classify_conversation, CLASSIFY_TIMEOUT_SECONDS),
+}
+
+
+@router.post(
+    "/conversations/{conversation_id}/processing/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        **_CONVERSATION_NOT_FOUND,
+        status.HTTP_409_CONFLICT: {
+            "description": (
+                "expected_attempt が現在と違う、その工程が動いている・完了している、"
+                "前の工程が終わっていない、または対象外（何も積まない）"
+            ),
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "ジョブキューに接続できない（状態は failed のままで、送り直せる）",
+        },
+    },
+)
+def retry_processing(
+    conversation: OwnedConversation,
+    payload: ProcessingRetryCreate,
+    user: CurrentUser,
+    db: DbSession,
+    queue: JobQueue,
+    idempotency: RequiredIdempotency,
+) -> ProcessingRead:
+    """失敗した工程だけをやり直す（#70。PROC-30〜PROC-35）。
+
+    202 を返す理由（PROC-31）:
+        ここで行うのは「ジョブを積んだ」ところまで。結果が出るのは後なので、
+        200（できた）ではなく 202（受け付けた）にする。
+        できあがりは GET .../processing で確かめてもらう。
+
+    failed のときだけ受け付ける理由（PROC-32）:
+        queued・running は動いている最中で、積み直すと同じ工程が 2 つ走る。
+        done はやり直す必要がない。blocked・skipped は材料が無いので、
+        積んでも「材料がありません」で終わる。
+
+    前の工程の結果を作り直さない理由（PROC-34）:
+        要約だけが失敗したときに、録音や文字起こしまでやり直すと、
+        数十分かかる処理を無駄に繰り返すことになる。
+    """
+    steps = crud_processing.build_processing_read(db, conversation)
+    current = steps[payload.step.value]
+
+    if current.attempt != payload.expected_attempt:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="この工程の試行番号が変わっています（状態を取得し直してください）",
+        )
+    if not current.retryable:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"この工程はいまやり直せません（状態: {current.status.value}）",
+        )
+
+    job_func, timeout = _RETRY_JOBS[payload.step]
+    attempt = crud_processing.mark_queued(db, conversation.id, payload.step)
+    try:
+        job = enqueue(
+            job_func,
+            conversation.id,
+            user.id,
+            attempt,
+            user_id=user.id,
+            timeout=timeout,
+            queue=queue,
+        )
+    except RedisError:
+        # 積めなかったので failed に戻す（PROC-33）。queued のままにすると
+        # 「誰も積んでいないのに待機中」になる（PROC-23）
+        crud_processing.mark_status(
+            db,
+            conversation.id,
+            payload.step,
+            ProcessingStatus.FAILED,
+            attempt=attempt,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="やり直しの受け付けに失敗しました（時間をおいて試してください）",
+        ) from None
+
+    logger.info(
+        "工程をやり直します: job=%s / conversation=%s / step=%s / attempt=%s",
+        job.id,
+        conversation.id,
+        payload.step.value,
+        attempt,
+    )
+    idempotency.complete(
+        kind="conversation",
+        resource_id=conversation.id,
+        response_status=status.HTTP_202_ACCEPTED,
+    )
+    updated = crud_processing.build_processing_read(db, conversation)
+    return ProcessingRead(
+        conversation_id=conversation.id,
+        steps={name: StepRead.model_validate(step) for name, step in updated.items()},
     )
 
 

@@ -16,6 +16,17 @@ if TYPE_CHECKING:
     from app.models.tag import CardTag, Tag
 
 
+# OCR の状態（docs/specs/card-ocr.md §6）。
+#
+# 定数にする理由（#70 で追加）:
+#     再試行（POST /cards/{card_id}/ocr/retry）が "failed" かどうかを見る。
+#     文字列をそのまま書くと、綴りを間違えても気づけない。
+OCR_STATUS_QUEUED = "queued"
+OCR_STATUS_RUNNING = "running"
+OCR_STATUS_DONE = "done"
+OCR_STATUS_FAILED = "failed"
+
+
 class Card(Base):
     """名刺 1 枚を表す。
 

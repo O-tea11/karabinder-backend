@@ -19,13 +19,13 @@ from redis.exceptions import RedisError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.api.deps import CurrentUser, JobQueue, OwnedCard, StorageSettings, card_not_found
-from app.api.idempotency import Idempotency
+from app.api.idempotency import Idempotency, RequiredIdempotency
 from app.core import storage
 from app.core.card_image import MAX_IMAGE_BYTES, card_image_key, detect_image_type
 from app.crud import card as crud_card
 from app.crud import participant as crud_participant
 from app.db.session import DbSession
-from app.models.card import Card
+from app.models.card import OCR_STATUS_FAILED, Card
 from app.models.tag import TAG_NAME_MAX_LENGTH
 from app.schemas.card import CardCreate, CardDetailRead, CardRead, CardUpdate
 from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
@@ -460,6 +460,61 @@ def upload_card_image(
     # 503 で終わった場合は、依存関係がキーを手放すので同じキーで再試行できる（IDEM-18）
     idempotency.complete(kind="card", resource_id=updated.id, response_status=status.HTTP_200_OK)
     return CardRead.model_validate(updated)
+
+
+@router.post(
+    "/{card_id}/ocr/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "名刺が存在しない、または他のユーザーの名刺",
+        },
+        status.HTTP_409_CONFLICT: {
+            "description": (
+                "名刺に画像が無い、OCR がまだ動いている、または失敗していない（何も積まない）"
+            ),
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {
+            "description": "ジョブキューに接続できない",
+        },
+    },
+)
+def retry_card_ocr(
+    card: OwnedCard,
+    db: DbSession,
+    queue: JobQueue,
+    idempotency: RequiredIdempotency,
+) -> CardOcrRead:
+    """保存済みの画像で OCR をやり直す（#70。PROC-40〜PROC-43）。
+
+    画像の再送が要らない理由（PROC-43）:
+        画像はストレージに残っている（撮り直しでなければ同じもの）。
+        もう一度送らせると、通信量も失敗する機会も増える。
+
+    failed のときだけ受け付ける理由（PROC-41）:
+        queued・running は動いている最中で、積み直すと 2 つ走る。
+        done はやり直す必要がない。画像が無ければ読むものが無い。
+
+    202 を返す理由:
+        ここで行うのは「積んだ」ところまで。結果は GET /cards/{card_id}/ocr で
+        確かめてもらう（会話の工程の再実行と同じ扱い）。
+    """
+    if card.image_key is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="この名刺には画像がありません（先に画像をアップロードしてください）",
+        )
+    if card.ocr_status != OCR_STATUS_FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"いまやり直せません（状態: {card.ocr_status or 'なし'}）",
+        )
+
+    _enqueue_card_ocr(db, card, queue=queue)
+    idempotency.complete(kind="card", resource_id=card.id, response_status=status.HTTP_202_ACCEPTED)
+    db.refresh(card)
+    draft = CardOcrDraft.model_validate(card.ocr_draft) if card.ocr_draft is not None else None
+    return CardOcrRead.model_validate({"status": card.ocr_status, "draft": draft})
 
 
 def _enqueue_card_ocr(db: DbSession, card: Card, *, queue: JobQueue) -> None:
