@@ -9,7 +9,7 @@ NextActionListItemRead  会話をまたいだ一覧の 1 件。元の会話の�
 from datetime import date, datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from app.models.next_action import CONTENT_MAX_LENGTH
 
@@ -68,7 +68,9 @@ class NextActionUpdate(BaseModel):
         description=_CONTENT_DESCRIPTION,
     )
     due_date: date | None = Field(default=None, description=_DUE_DATE_DESCRIPTION)
-    completed: bool | None = Field(
+    # StrictBool: "yes"・"true"・1 を true と読まない。完了は取り消しのきかない見た目の変化なので、
+    # 型の違う値は送り手の誤りとして 422 にする
+    completed: StrictBool | None = Field(
         default=None,
         description="true で完了にする（もう完了していれば日時を変えない）。false で未完了に戻す",
     )

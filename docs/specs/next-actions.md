@@ -119,8 +119,8 @@
 
 入力（`NextActionUpdate`）: `content`・`due_date`・`completed` のどれも省略可。定義に無い項目は 422。
 
-- **NACT-12** 送った項目だけを変える。`due_date` に `null` を送ると期限を外す（省略とは区別する）。`content` と `completed` に `null` は送れない（422）。
-- **NACT-13** `completed: true` で完了にする。もう完了していれば `completed_at` を変えない（最初に完了にした日時を残す）。`completed: false` で未完了に戻し、`completed_at` を NULL にする。
+- **NACT-12** 送った項目だけを変える。`due_date` に `null` を送ると期限を外す（省略とは区別する）。`content` と `completed` に `null` は送れない（422）。`completed` は真偽値だけを受け付け、`"yes"`・`1` などは 422 とする。
+- **NACT-13** `completed: true` で完了にする。もう完了していれば `completed_at` を変えない（最初に完了にした日時を残す）。同時に完了にするリクエストが来ても同じとする。`completed: false` で未完了に戻し、`completed_at` を NULL にする。
 - **NACT-14** 成功時は 200 と `NextActionRead` を返す。
 
 ### 3.6 削除（`DELETE /next-actions/{next_action_id}`）
@@ -153,6 +153,11 @@
 | T-14 | `status` が不正なら 422。`limit`・`offset` で区切れる | NACT-09 |
 | T-15 | アクションが 1 件でも 5 件でも、一覧の SELECT の本数が同じ | NACT-11 |
 | T-16 | 会話ごとの一覧は、未完了（期限順）→ 完了済み（新しい順）の順 | NACT-08 |
+| T-17 | 読んだあとに別のリクエストが完了にしていても、その日時を上書きしない | NACT-13 |
+| T-18 | 会話ごとの一覧で、完了の日時が同じものは期限によらず `id` の昇順 | NACT-08 |
+| T-19 | `completed` に真偽値以外（`"yes"`・`1` など）を送ると 422 | NACT-12 |
+| T-20 | 同じキーを別の会話に使うと 409、消したあとの再送は 404 | NACT-07 |
+| T-21 | 会話をまたいだ一覧の SQL に、文字起こしの列を含めない | NACT-11 |
 
 ---
 
@@ -161,3 +166,4 @@
 | 日付 | 内容 |
 |---|---|
 | 2026-12-21 | 初版（#73） |
+| 2026-12-21 | レビューを受けて、`NACT-12` に `completed` の型を、`NACT-13` に同時のリクエストの扱いを追記。T-17〜T-21 を追加 |

@@ -9,8 +9,8 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload, raiseload
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session, contains_eager, raiseload
 
 from app.models.card import Card
 from app.models.conversation import Conversation
@@ -64,17 +64,21 @@ def list_conversation_next_actions(db: Session, conversation_id: int) -> Sequenc
     1 本の ORDER BY で書いている理由:
         「完了済みか」（completed_at IS NOT NULL）を先頭のキーにすると、
         false（未完了）が先に並ぶ。その中の並べ方は未完了と完了済みで違うので、
-        未完了の行では completed_at が NULL、完了済みの行では due_date を
-        見ないように、それぞれの列で並べる。
+        それぞれの行で、関係の無いキーが NULL になるようにして並べる。
+            completed_at … 未完了の行ではもともと NULL
+            due_date     … CASE で、完了済みの行では NULL にする
+        完了済みの行で due_date を見ないのは、同じ時刻に完了したものを
+        id の順に並べるため（期限で並べ替えない。レビューで気づいた）。
     """
+    open_due_date = case((NextAction.completed_at.is_(None), NextAction.due_date))
     stmt = (
         select(NextAction)
         .where(NextAction.conversation_id == conversation_id)
         .order_by(
             NextAction.completed_at.is_not(None),
-            # 未完了の行は completed_at が NULL なので、このキーは効かない
             NextAction.completed_at.desc().nulls_last(),
-            *_open_first_order(),
+            open_due_date.asc().nulls_last(),
+            NextAction.id.asc(),
         )
     )
     return db.scalars(stmt).all()
@@ -93,12 +97,13 @@ def list_next_actions(
     元の会話（id・会った日時・イベント名・参加者）も一緒に読む。
 
     問い合わせの数を一定にする作り（NACT-11）:
-        - 会話は joinedload で同じ SELECT に結合する（1 件のアクションに会話は 1 つ）
+        - 会話は、持ち主で絞るための JOIN をそのまま使って読む（contains_eager）。
+          joinedload にすると、同じ表をもう 1 回結合する SQL になる
         - 参加者は selectinload で、ページに載る会話の分をまとめて 1 回で読む
         - 会話の課題（lazy="selectin"）は使わないので raiseload で読まない
         load_only で会話の列を絞るのは、文字起こし（数万文字になりうる）を運ばないため。
     """
-    conversation = joinedload(NextAction.conversation)
+    conversation = contains_eager(NextAction.conversation)
     stmt = (
         select(NextAction)
         .join(Conversation, Conversation.id == NextAction.conversation_id)
@@ -116,7 +121,7 @@ def list_next_actions(
         stmt = stmt.where(NextAction.completed_at.is_not(None)).order_by(
             NextAction.completed_at.desc(), NextAction.id.desc()
         )
-    return db.scalars(stmt.limit(limit).offset(offset)).unique().all()
+    return db.scalars(stmt.limit(limit).offset(offset)).all()
 
 
 def update_next_action(db: Session, action: NextAction, payload: NextActionUpdate) -> NextAction:
@@ -129,6 +134,12 @@ def update_next_action(db: Session, action: NextAction, payload: NextActionUpdat
 
     もう完了しているときに completed_at を変えない理由（NACT-13）:
         二度押しや再送で「完了にした日」が後ろにずれないようにする。
+
+    COALESCE を UPDATE 文に書く理由（レビューで気づいた）:
+        手元のオブジェクトで「未完了か」を見てから時刻を入れると、二度押しで
+        2 つの PATCH がほぼ同時に届いたとき、どちらも「未完了」を読み、
+        後から書く側が最初の時刻を上書きする。
+        COALESCE(completed_at, :now) なら、DB が書き込む瞬間の値で決まる。
     """
     fields = payload.model_fields_set
     if "content" in fields and payload.content is not None:
@@ -136,9 +147,10 @@ def update_next_action(db: Session, action: NextAction, payload: NextActionUpdat
     if "due_date" in fields:
         action.due_date = payload.due_date
     if "completed" in fields:
-        if payload.completed and action.completed_at is None:
-            action.completed_at = datetime.now(UTC)
-        elif not payload.completed:
+        if payload.completed:
+            # 属性に SQL の式を入れると、UPDATE 文の中で評価される（commit 後の refresh で値になる）
+            action.completed_at = func.coalesce(NextAction.completed_at, datetime.now(UTC))
+        else:
             action.completed_at = None
     db.commit()
     db.refresh(action)

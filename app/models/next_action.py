@@ -59,7 +59,7 @@ class NextAction(Base):
     )
 
     # 会話をまたいだ一覧（NACT-09）で、元の会話の手がかりを返すために読む。
-    # lazy="raise" にして、読み込みの指定（selectinload）を忘れた呼び出しを
+    # lazy="raise" にして、読み込みの指定（contains_eager など）を忘れた呼び出しを
     # 黙った N+1 ではなく例外にする（NACT-11）
     conversation: Mapped[Conversation] = relationship(lazy="raise")
 

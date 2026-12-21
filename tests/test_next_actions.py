@@ -5,13 +5,18 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
+from app.crud import next_action as crud_next_action
+from app.models.next_action import NextAction
+from app.schemas.next_action import NextActionUpdate
 from tests.auth_helpers import log_in_new_user
 
 MET_AT = "2026-12-15T10:30:00+09:00"
@@ -351,3 +356,107 @@ def test_conversation_list_order(auth_client: TestClient) -> None:
         "後で完了",
         "先に完了",
     ]
+
+
+# ================================================================ レビューで足したもの
+
+
+def test_concurrent_complete_keeps_the_first_time(
+    auth_client: TestClient, db_session: Session
+) -> None:
+    """読んだあとに別のリクエストが完了にしていても、その日時を上書きしない（NACT-13、T-17）。
+
+    二度押しで 2 つの PATCH がほぼ同時に届くと、どちらも「未完了」を読む。
+    後から書く側が「今」で上書きすると、最初に完了にした日時が消える。
+    ここでは、ORM が読んだあとに SQL で完了にして、その状況を作る。
+    """
+    action_id = _add(auth_client, _create_conversation(auth_client))["id"]
+    action = db_session.get(NextAction, action_id)
+    assert action is not None
+    assert action.completed_at is None
+    first = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
+    # synchronize_session=False: 手元のオブジェクトは「未完了」のまま（読んだあとに
+    # 別のリクエストが書いた状況）にする
+    db_session.execute(
+        update(NextAction)
+        .where(NextAction.id == action_id)
+        .values(completed_at=first)
+        .execution_options(synchronize_session=False)
+    )
+    assert action.completed_at is None
+
+    updated = crud_next_action.update_next_action(
+        db_session, action, NextActionUpdate(completed=True)
+    )
+
+    assert updated.completed_at == first
+
+
+def test_completed_ties_are_ordered_by_id(auth_client: TestClient, db_session: Session) -> None:
+    """会話ごとの一覧で、完了の日時が同じものは id の昇順（期限によらない。NACT-08、T-18）。"""
+    conversation_id = _create_conversation(auth_client)
+    first = _add(
+        auth_client, conversation_id, content="先に登録（期限が遅い）", due_date="2026-12-30"
+    )
+    second = _add(
+        auth_client, conversation_id, content="後に登録（期限が早い）", due_date="2026-12-01"
+    )
+    same = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
+    db_session.execute(
+        update(NextAction)
+        .where(NextAction.id.in_([first["id"], second["id"]]))
+        .values(completed_at=same)
+    )
+    db_session.expire_all()
+
+    assert _contents(_of_conversation(auth_client, conversation_id)) == [
+        "先に登録（期限が遅い）",
+        "後に登録（期限が早い）",
+    ]
+
+
+def test_completed_must_be_a_real_boolean(auth_client: TestClient) -> None:
+    """completed に文字列（"yes" など）を送ると 422（NACT-12、T-19）。"""
+    action = _add(auth_client, _create_conversation(auth_client))
+
+    for value in ("yes", "true", 1, "1"):
+        response = auth_client.patch(f"/next-actions/{action['id']}", json={"completed": value})
+        assert response.status_code == 422, value
+    assert _listed(auth_client)[0]["completed"] is False
+
+
+def test_idempotency_key_mismatch_and_replay_after_delete(auth_client: TestClient) -> None:
+    """同じキーを別の会話に使うと 409、消したあとの再送は 404（NACT-07、T-20）。
+
+    IDEM-11（パスも照合に使う）と IDEM-17（作ったものが無ければ 404）を、この API で確かめる。
+    """
+    first = _create_conversation(auth_client)
+    other = _create_conversation(auth_client, name="佐藤花子")
+    headers = _key()
+    created = auth_client.post(
+        f"/conversations/{first}/next-actions", json={"content": "送る"}, headers=headers
+    )
+    assert created.status_code == 201
+
+    elsewhere = auth_client.post(
+        f"/conversations/{other}/next-actions", json={"content": "送る"}, headers=headers
+    )
+    assert elsewhere.status_code == 409
+    assert elsewhere.json()["code"] == "key_mismatch"
+
+    assert auth_client.delete(f"/next-actions/{created.json()['id']}").status_code == 204
+    replay = auth_client.post(
+        f"/conversations/{first}/next-actions", json={"content": "送る"}, headers=headers
+    )
+    assert replay.status_code == 404
+
+
+def test_list_does_not_load_transcripts(auth_client: TestClient) -> None:
+    """会話をまたいだ一覧の SQL に、文字起こしの列を含めない（NACT-11、T-21）。"""
+    _add(auth_client, _create_conversation(auth_client))
+
+    with _count_selects() as statements:
+        _listed(auth_client)
+
+    assert statements
+    assert not any("transcript" in statement for statement in statements)
