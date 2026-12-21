@@ -29,6 +29,7 @@ from app.core.idempotency import normalize_key, request_fingerprint
 from app.crud import card as crud_card
 from app.crud import conversation as crud_conversation
 from app.crud import idempotency as crud_idempotency
+from app.crud import next_action as crud_next_action
 from app.crud import note as crud_note
 from app.crud import processing as crud_processing
 from app.crud.idempotency import ClaimResult
@@ -38,6 +39,7 @@ from app.models.recording import Recording
 from app.schemas.card import CardRead
 from app.schemas.card_ocr import CardOcrDraft, CardOcrRead
 from app.schemas.conversation import ConversationRead, RecordingRead
+from app.schemas.next_action import NextActionRead
 from app.schemas.note import NoteRead
 from app.schemas.processing import ProcessingRead, StepRead
 
@@ -78,6 +80,13 @@ _LOADERS: dict[str, Callable[[Session, int, int], BaseModel | None]] = {
     "note": lambda db, resource_id, owner_id: (
         NoteRead.model_validate(note)
         if (note := crud_note.get_note(db, resource_id, owner_id=owner_id)) is not None
+        else None
+    ),
+    # 次のアクション（#73。NACT-07）。会話をたどって持ち主を確かめる get_next_action で読む
+    "next_action": lambda db, resource_id, owner_id: (
+        NextActionRead.model_validate(action)
+        if (action := crud_next_action.get_next_action(db, resource_id, owner_id=owner_id))
+        is not None
         else None
     ),
 }
