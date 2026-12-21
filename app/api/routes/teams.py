@@ -120,6 +120,9 @@ def add_member(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="このユーザーは別のチームに入っています"
         ) from None
+    except crud_team.TeamNotFoundError:
+        # 確かめた直後に、別の端末でチームが消された
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_NOT_IN_TEAM) from None
     if outcome.result is crud_team.AddResult.ALREADY_MEMBER:
         response.status_code = status.HTTP_200_OK
     return TeamMemberRead.model_validate(outcome.membership)

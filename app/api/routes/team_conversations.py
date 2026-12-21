@@ -70,7 +70,6 @@ def get_sharing(conversation: OwnedConversation) -> ConversationSharingRead:
 def put_sharing(
     conversation: OwnedConversation,
     payload: ConversationSharingUpdate,
-    user: CurrentUser,
     db: DbSession,
 ) -> ConversationSharingRead:
     """会話と録音の共有範囲を変える（TEAM-14〜TEAM-16）。
@@ -79,10 +78,12 @@ def put_sharing(
         受け付けてしまうと、あとでチームに入った瞬間に、その会話が自動で共有される。
         本人が「今のチームに見せる」と決めたときだけ共有されるようにする。
     """
-    wants_team = ShareScope.TEAM in (payload.share_scope, payload.recording_share_scope)
-    if wants_team and crud_team.get_membership(db, user.id) is None:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="チームに入っていません")
-    updated = crud_team.set_sharing(db, conversation, payload)
+    try:
+        updated = crud_team.set_sharing(db, conversation, payload)
+    except crud_team.NotInTeamError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="チームに入っていません"
+        ) from None
     return ConversationSharingRead.model_validate(updated)
 
 

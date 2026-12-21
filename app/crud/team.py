@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from sqlalchemy import Select, select, update
+from sqlalchemy import Select, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -24,6 +24,33 @@ from app.schemas.team import ConversationSharingUpdate, ShareScope
 
 class AlreadyInTeamError(Exception):
     """1 人 1 チーム（TEAM-02）に反する追加。"""
+
+
+class TeamNotFoundError(Exception):
+    """加えようとしたチームが、もう無い（同時に消された）。"""
+
+
+class NotInTeamError(Exception):
+    """チームに入っていないのに、チームへの共有を選んだ（TEAM-15）。"""
+
+
+# 1 人 1 チーム（TEAM-02）を守る一意制約の名前（app/db/base.py の命名規則で決まる）
+_ONE_TEAM_PER_USER = "uq_team_members_user_id"
+# 所属からチームへの外部キー。チームが同時に消されたときに失敗する
+_MEMBER_TEAM_FK = "fk_team_members_team_id_teams"
+
+
+def _constraint_name(exc: IntegrityError) -> str | None:
+    """IntegrityError がどの制約で起きたかを返す（psycopg の診断情報）。
+
+    制約を見分ける理由:
+        IntegrityError は一意制約・外部キー・CHECK のどれでも起きる。全部を
+        「すでにチームに入っています」と答えると、チームが消された直後の追加まで
+        誤った理由で断ることになる。
+    """
+    diag = getattr(exc.orig, "diag", None)
+    name = getattr(diag, "constraint_name", None)
+    return name if isinstance(name, str) else None
 
 
 # ================================================================ チームと所属
@@ -71,9 +98,11 @@ def create_team(db: Session, *, name: str, admin_id: int) -> Team:
         db.flush()
         db.add(TeamMember(team_id=team.id, user_id=admin_id, role=ROLE_ADMIN))
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
-        raise AlreadyInTeamError from None
+        if _constraint_name(exc) == _ONE_TEAM_PER_USER:
+            raise AlreadyInTeamError from None
+        raise
     db.refresh(team)
     return team
 
@@ -104,8 +133,14 @@ def add_member(db: Session, *, team_id: int, user: User) -> AddOutcome:
     db.add(membership)
     try:
         db.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
+        constraint = _constraint_name(exc)
+        if constraint == _MEMBER_TEAM_FK:
+            # 確かめた直後に、チームが消された（delete_team がチームの行を先に押さえる）
+            raise TeamNotFoundError from None
+        if constraint != _ONE_TEAM_PER_USER:
+            raise
         # 確かめた直後に、ほかのリクエストがこの人をどこかのチームに入れた
         current = get_membership(db, user.id)
         if current is not None and current.team_id == team_id:
@@ -138,19 +173,38 @@ def _reset_sharing(db: Session, user_ids: Sequence[int]) -> None:
 
 
 def remove_member(db: Session, membership: TeamMember) -> None:
-    """メンバーを外す（抜ける）。その人の会話の共有をやめる（TEAM-09・TEAM-11）。"""
-    _reset_sharing(db, [membership.user_id])
+    """メンバーを外す（抜ける）。その人の会話の共有をやめる（TEAM-09・TEAM-11）。
+
+    所属を先に消してから共有範囲を戻す理由（T-22）:
+        共有の変更（set_sharing）は、所属の行を FOR SHARE で押さえてから書く。
+        所属の DELETE はその押さえが外れるまで待つので、待ったあとに戻せば、
+        同時に書かれた team も確実に private に戻る。
+        逆の順（先に会話を戻す）だと、会話の行と所属の行を互いに逆の順で押さえ、
+        デッドロックになる。
+    """
     db.delete(membership)
+    db.flush()
+    _reset_sharing(db, [membership.user_id])
     db.commit()
+
+
+def _member_ids(db: Session, team_id: int) -> Sequence[int]:
+    return db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team_id)).all()
 
 
 def delete_team(db: Session, team: Team) -> None:
     """チームを消す。メンバー全員の会話の共有をやめる（TEAM-10・TEAM-11）。
 
-    所属の行は ON DELETE CASCADE で DB が消すが、その前に誰がいたかを読んで
-    共有範囲を戻す（消したあとでは、誰がメンバーだったか分からない）。
+    手順と理由（T-23）:
+        1. チームの行を FOR UPDATE で押さえる。メンバーの追加は、所属の INSERT の
+           外部キーの確認でチームの行を押さえようとして待つ。こうしないと、
+           メンバーの一覧を読んだあとに加わった人が、共有範囲を戻す対象から漏れる
+           （待たされた追加は、チームが消えたあとに TeamNotFoundError になる）。
+        2. 誰がいたかを読み、所属を消してから共有範囲を戻す（remove_member と同じ順）。
     """
-    member_ids = db.scalars(select(TeamMember.user_id).where(TeamMember.team_id == team.id)).all()
+    db.execute(select(Team.id).where(Team.id == team.id).with_for_update())
+    member_ids = _member_ids(db, team.id)
+    db.execute(delete(TeamMember).where(TeamMember.team_id == team.id))
     _reset_sharing(db, member_ids)
     db.delete(team)
     db.commit()
@@ -159,10 +213,32 @@ def delete_team(db: Session, team: Team) -> None:
 # ================================================================ 共有範囲
 
 
+def _team_id_for_sharing(db: Session, user_id: int) -> int | None:
+    """共有を team にする前に、所属を FOR SHARE で押さえて読む（T-22）。
+
+    押さえる理由:
+        ただ読むだけだと、読んだ直後に本人が抜け（会話が private に戻され）、
+        そのあとでこちらが team を書き込む順になりうる。所属が無いのに team の
+        会話が残り、本人があとで別のチームに入ると自動で見えてしまう（TEAM-11）。
+        押さえている間、所属の DELETE は待たされ、こちらの書き込みのあとで戻す。
+    """
+    stmt = (
+        select(TeamMember.team_id).where(TeamMember.user_id == user_id).with_for_update(read=True)
+    )
+    return db.scalars(stmt).first()
+
+
 def set_sharing(
     db: Session, conversation: Conversation, payload: ConversationSharingUpdate
 ) -> Conversation:
-    """会話の共有範囲を変える（TEAM-16）。チームに入っているかは route が確かめる。"""
+    """会話の共有範囲を変える（TEAM-15・TEAM-16）。
+
+    team を選ぶなら、持ち主がチームに入っていなければ NotInTeamError。
+    """
+    wants_team = ShareScope.TEAM in (payload.share_scope, payload.recording_share_scope)
+    if wants_team and _team_id_for_sharing(db, conversation.owner_id) is None:
+        db.rollback()
+        raise NotInTeamError
     conversation.share_scope = payload.share_scope.value
     conversation.recording_share_scope = payload.recording_share_scope.value
     db.commit()

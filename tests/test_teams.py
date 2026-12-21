@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.crud import team as crud_team
+from app.models.user import User
 from tests.auth_helpers import LoggedInUser, log_in_new_user
 
 MET_AT = "2026-12-15T10:30:00+09:00"
@@ -244,3 +246,22 @@ def test_one_team_per_user_is_enforced_by_the_database(
         crud_team.create_team(db_session, name="2 つ目", admin_id=admin.id)
 
     assert _my_team(client, admin).json()["name"] == "1 つ目"
+
+
+def test_other_integrity_errors_are_not_reported_as_already_in_team(
+    client: TestClient, admin: LoggedInUser, member: LoggedInUser, db_session: Session
+) -> None:
+    """一意制約以外の失敗を「すでにチームに入っています」にしない（TEAM-05・TEAM-08）。
+
+    チームが消えた直後の追加（外部キーの失敗）を「別のチームに入っている」と答えると、
+    管理者は誤った理由で止まる。
+    """
+    target = db_session.get(User, member.id)
+    assert target is not None
+
+    with pytest.raises(crud_team.TeamNotFoundError):
+        crud_team.add_member(db_session, team_id=999_999, user=target)
+    with pytest.raises(IntegrityError):
+        crud_team.create_team(db_session, name="持ち主のいないチーム", admin_id=999_999)
+
+    assert _my_team(client, member).status_code == 404
