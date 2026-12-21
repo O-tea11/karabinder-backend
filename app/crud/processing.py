@@ -158,3 +158,9 @@ def build_processing_read(db: Session, conversation: Conversation) -> dict[str, 
         has_participants=bool(conversation.participants),
     )
     return resolve_steps(stored, inputs)
+
+
+def attempt_of(db: Session, conversation_id: int, step: ProcessingStepName) -> int:
+    """その工程の試行番号を返す。行が無ければ 0（PROC-06）。"""
+    row = db.get(ProcessingStep, {"conversation_id": conversation_id, "step": step.value})
+    return row.attempt if row is not None else 0
