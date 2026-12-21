@@ -269,7 +269,9 @@ def _count_selects() -> Iterator[list[str]]:
 def _seed_matching(client: TestClient, count: int) -> None:
     for index in range(count):
         card_id = _create_card(client, f"一致 {index}", industry="製造")
-        _tag_card(client, card_id, "VIP")
+        # 名刺ごとに別のタグにする。同じタグだと、タグを 1 件ずつ読む作りに戻っても
+        # 2 枚目以降は読み込み済みのタグが使われ、SELECT の本数の差に表れない
+        _tag_card(client, card_id, f"VIP{index}")
         _tag_conversation(
             client, _add_conversation(client, card_id, "2026-12-15T10:00:00+09:00"), "在庫管理"
         )
@@ -302,3 +304,14 @@ def test_openapi_lists_the_new_parameters(auth_client: TestClient) -> None:
     parameters = {param["name"] for param in schema["paths"]["/cards"]["get"]["parameters"]}
 
     assert {"industry", "from", "to", "q", "tag"} <= parameters
+
+
+def test_last_possible_to_date_means_no_upper_bound(auth_client: TestClient) -> None:
+    """to=9999-12-31（date の最大）でも 500 にならず、上限なしと同じになること（FILT-05、T-16）。
+
+    「翌日の 0:00 未満」に直すと 10000-01-01 になり、Python の date では表せない。
+    """
+    _add_conversation(auth_client, _create_card(auth_client, "会った"), "2026-12-15T10:00:00+09:00")
+
+    assert _names(auth_client, to="9999-12-31") == ["会った"]
+    assert _names(auth_client, **{"from": "9999-12-31", "to": "9999-12-31"}) == []

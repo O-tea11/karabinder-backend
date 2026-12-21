@@ -251,14 +251,6 @@ def list_cards(
         .where(Card.owner_id == owner_id)
     )
 
-    # タグでの絞り込み（TAG-24）。
-    #   cards.id IN (そのタグが付いた名刺の id) の形にする。
-    #   JOIN で絞ると名刺の行が JOIN の結果として作り直され、並び順やページ分けと
-    #   組み合わせたときに考えることが増える。IN なら名刺の行はそのままで、条件が 1 つ増えるだけ。
-    #
-    #   タグの持ち主を条件に入れる理由（TAG-26）:
-    #     名刺の持ち主で絞っているので結果は同じだが、「他のユーザーのタグを名前で探す」
-    #     SQL にしないことで、読み手が持ち主の漏れを疑わなくて済む
     # 会った期間の条件（FILT-05・FILT-06）。期間での絞り込みと、会話のタグを期間の中の
     # 会話だけで見る（FILT-11）の両方で使う
     period: list[ColumnElement[bool]] = []
@@ -267,6 +259,14 @@ def list_cards(
     if met_before is not None:
         period.append(Conversation.met_at < met_before)
 
+    # タグでの絞り込み（TAG-24）。
+    #   cards.id IN (そのタグが付いた名刺の id) の形にする。
+    #   JOIN で絞ると名刺の行が JOIN の結果として作り直され、並び順やページ分けと
+    #   組み合わせたときに考えることが増える。IN なら名刺の行はそのままで、条件が 1 つ増えるだけ。
+    #
+    #   タグの持ち主を条件に入れる理由（TAG-26）:
+    #     名刺の持ち主で絞っているので結果は同じだが、「他のユーザーのタグを名前で探す」
+    #     SQL にしないことで、読み手が持ち主の漏れを疑わなくて済む
     if tag:
         tagged_card_ids = (
             select(CardTag.card_id)
@@ -287,7 +287,12 @@ def list_cards(
             )
             .join(Tag, Tag.id == ConversationTag.tag_id)
             .join(Conversation, Conversation.id == ConversationParticipant.conversation_id)
-            .where(Tag.owner_id == owner_id, Tag.name == tag, *period)
+            .where(
+                Conversation.owner_id == owner_id,
+                Tag.owner_id == owner_id,
+                Tag.name == tag,
+                *period,
+            )
         )
         stmt = stmt.where(
             or_(Card.id.in_(tagged_card_ids), Card.id.in_(conversation_tagged_card_ids))

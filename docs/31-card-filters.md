@@ -99,16 +99,18 @@ SELECT cards.* FROM cards
 WHERE cards.owner_id = :me
   AND cards.industry = '製造'
   -- タグ: 名刺のタグ OR 期間の中の会話のタグ
-  AND (cards.id IN (SELECT card_id FROM card_tags JOIN tags ... WHERE tags.name = '在庫管理')
+  AND (cards.id IN (SELECT card_id FROM card_tags JOIN tags ...
+                   WHERE tags.owner_id = :me AND tags.name = '在庫管理')
     OR cards.id IN (SELECT p.card_id FROM conversation_participants p
                     JOIN conversation_tags ct ON ct.conversation_id = p.conversation_id
                     JOIN tags ON ...
                     JOIN conversations c ON c.id = p.conversation_id
-                    WHERE tags.name = '在庫管理' AND c.met_at >= :since AND c.met_at < :before))
+                    WHERE c.owner_id = :me AND tags.owner_id = :me AND tags.name = '在庫管理'
+                      AND c.met_at >= :since AND c.met_at < :before))
   -- 期間: 期間の中の会話に参加している
   AND cards.id IN (SELECT p.card_id FROM conversation_participants p
                    JOIN conversations c ON c.id = p.conversation_id
-                   WHERE c.met_at >= :since AND c.met_at < :before)
+                   WHERE c.owner_id = :me AND c.met_at >= :since AND c.met_at < :before)
 ORDER BY last_met_at DESC NULLS LAST, created_at DESC, id DESC
 LIMIT 50 OFFSET 0
 ```
