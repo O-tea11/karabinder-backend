@@ -11,10 +11,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
 from app.api.routes import conversations as conversations_routes
 from app.core.config import Settings
+from app.models.processing_step import ProcessingStep
 from app.workers import processing as processing_module
 from app.workers.tasks import summarize as summarize_task
 from app.workers.tasks import transcribe as transcribe_task
@@ -361,3 +363,83 @@ def test_states_do_not_mix_between_conversations(
 
     assert _steps(auth_client, card_conversation)["transcription"]["status"] == "queued"
     assert _steps(auth_client, other_conversation)["transcription"]["status"] == "blocked"
+
+
+# ================================================================ セルフレビューで足した確認
+
+
+def test_rerecording_clears_the_later_steps(
+    auth_client: TestClient,
+    audio_storage: Settings,
+    db_session: Session,
+    quiet_queue: list[tuple[object, ...]],
+) -> None:
+    """録り直すと、後ろの工程の記録が消えること（T-15・PROC-11）。
+
+    録り直しでは transcript と summary が空に戻る（AUD-04）。
+    記録が残っていると「中身が無いのに done」になり、画面からやり直せない
+    （セルフレビューで気づいた）。
+    """
+    card_id = auth_client.post("/cards", json={"name": "山田太郎"}).json()["id"]
+    conversation_id = auth_client.post(
+        f"/cards/{card_id}/conversations", json={"met_at": MET_AT}
+    ).json()["id"]
+    auth_client.patch(
+        f"/conversations/{conversation_id}",
+        json={"transcript": "本日はありがとうございました", "summary": "- 在庫管理の話"},
+    )
+    # 要約まで終わった状態を作る
+    db_session.add_all(
+        [
+            ProcessingStep(
+                conversation_id=conversation_id, step="summary", status="done", attempt=1
+            ),
+            ProcessingStep(
+                conversation_id=conversation_id, step="classification", status="done", attempt=1
+            ),
+        ]
+    )
+    db_session.flush()
+
+    uploaded = auth_client.post(
+        f"/conversations/{conversation_id}/audio",
+        files={"file": ("a.bin", M4A, "application/octet-stream")},
+    )
+
+    assert uploaded.status_code == 200, uploaded.text
+    steps = _steps(auth_client, conversation_id)
+    assert steps["transcription"]["status"] == "queued"
+    # 中身が無くなったので done のままにしない
+    assert steps["summary"]["status"] == "blocked"
+    assert steps["classification"]["status"] == "blocked"
+    assert auth_client.get(f"/conversations/{conversation_id}").json()["summary"] is None
+
+
+def test_a_failed_enqueue_leaves_the_step_retryable(
+    auth_client: TestClient,
+    card_conversation: int,
+    audio_storage: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ジョブを積めなかったら failed（再実行可）になること（T-16・PROC-23）。
+
+    queued のままにすると「誰も積んでいないのに待機中」になり、
+    画面は待ち続けて再実行もできない（セルフレビューで気づいた）。
+    """
+
+    def broken(*args: object, **kwargs: object) -> object:
+        raise RedisError("redis down")
+
+    monkeypatch.setattr(conversations_routes, "enqueue", broken)
+
+    response = auth_client.post(
+        f"/conversations/{card_conversation}/recordings",
+        files={"file": ("a.bin", M4A, "application/octet-stream")},
+        data={"position": "1"},
+        headers=_key(),
+    )
+
+    assert response.status_code == 503, response.text
+    steps = _steps(auth_client, card_conversation)
+    assert steps["transcription"]["status"] == "failed"
+    assert steps["transcription"]["retryable"] is True

@@ -27,7 +27,7 @@ from app.crud.processing import mark_queued
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.models.processing_step import ProcessingStepName
-from app.workers.processing import mark_done, track
+from app.workers.processing import mark_done, mark_failed, track
 from app.workers.queue import enqueue
 from app.workers.tasks.classify import (
     CLASSIFY_TIMEOUT_SECONDS,
@@ -155,6 +155,9 @@ def _run_summarize_conversation(
             settings=settings,
         )
     except RedisError:
+        mark_failed(
+            conversation_id, ProcessingStepName.CLASSIFICATION, attempt=classification_attempt
+        )
         logger.exception("推定のジョブを積めませんでした: id=%s", conversation_id)
         not_enqueued.append("推定")
     with SessionLocal() as db:
@@ -170,6 +173,7 @@ def _run_summarize_conversation(
             settings=settings,
         )
     except RedisError:
+        mark_failed(conversation_id, ProcessingStepName.PAIN_POINTS, attempt=pain_points_attempt)
         logger.exception("課題の抽出のジョブを積めませんでした: id=%s", conversation_id)
         not_enqueued.append("課題の抽出")
     if not_enqueued:

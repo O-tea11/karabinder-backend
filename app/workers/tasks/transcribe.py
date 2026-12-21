@@ -33,7 +33,7 @@ from app.crud.recording import list_recordings
 from app.db.engine import SessionLocal
 from app.models.conversation import Conversation
 from app.models.processing_step import ProcessingStepName
-from app.workers.processing import mark_done, track
+from app.workers.processing import mark_done, mark_failed, track
 from app.workers.queue import enqueue
 from app.workers.tasks.summarize import (
     SUMMARIZE_TIMEOUT_SECONDS,
@@ -251,6 +251,10 @@ def _run_transcribe_conversation(
     except RedisError:
         # 文字起こしの保存は終わっているので、ジョブ全体は成功として扱う。
         # 要約は `uv run python -m app.workers.tasks.summarize <ID> <ユーザーID>` で積み直せる
+        #
+        # 積めなかった工程を queued のままにしない（#70。セルフレビューで気づいた）:
+        #   「誰も積んでいないのに待機中」になり、画面が待ち続ける（PROC-23）
+        mark_failed(conversation_id, ProcessingStepName.SUMMARY, attempt=summary_attempt)
         logger.exception("要約のジョブを積めませんでした: id=%s", conversation_id)
         return f"{len(text)} 文字（要約のジョブは積めませんでした）"
 

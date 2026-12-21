@@ -58,7 +58,7 @@ from app.crud.recording import PositionTakenError
 from app.db.session import DbSession
 from app.models.card import Card
 from app.models.conversation import Conversation
-from app.models.processing_step import ProcessingStepName
+from app.models.processing_step import ProcessingStatus, ProcessingStepName
 from app.schemas.conversation import (
     ConversationCreate,
     ConversationRead,
@@ -434,6 +434,18 @@ def upload_conversation_audio(
         raise _storage_unavailable() from None
 
     updated = crud_conversation.set_conversation_audio_key(db, conversation, key)
+    # 録り直しでは transcript と summary が空に戻る（AUD-04）ので、
+    # 後ろの工程の記録も消す（#70。セルフレビューで気づいた）。
+    # 残すと「中身が無いのに done」になり、画面からやり直せない
+    crud_processing.delete_steps(
+        db,
+        updated.id,
+        [
+            ProcessingStepName.SUMMARY,
+            ProcessingStepName.PAIN_POINTS,
+            ProcessingStepName.CLASSIFICATION,
+        ],
+    )
 
     # 文字起こしのジョブを積む（TRN-02）。実行は worker が後で行う。
     #
@@ -461,6 +473,16 @@ def upload_conversation_audio(
             queue=queue,
         )
     except RedisError:
+        # 受け付けを記録したのに積めなかった（#70。セルフレビューで気づいた）。
+        # queued のままにすると「誰も積んでいないのに待機中」になり、
+        # 画面は待ち続けて再実行もできない（PROC-23 が避けたい状態そのもの）
+        crud_processing.mark_status(
+            db,
+            updated.id,
+            ProcessingStepName.TRANSCRIPTION,
+            ProcessingStatus.FAILED,
+            attempt=attempt,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="文字起こしの受け付けに失敗しました（送り直してください）",
@@ -617,6 +639,14 @@ def _enqueue_transcription_if_complete(
             queue=queue,
         )
     except RedisError:
+        # 理由は単一録音の側と同じ（queued のまま残さない）
+        crud_processing.mark_status(
+            db,
+            conversation.id,
+            ProcessingStepName.TRANSCRIPTION,
+            ProcessingStatus.FAILED,
+            attempt=attempt,
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="文字起こしの受け付けに失敗しました（送り直してください）",
