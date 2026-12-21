@@ -42,6 +42,7 @@
 | `POST` | `/cards/{card_id}/conversations` | 201 | 任意 |
 | `POST` | `/cards/{card_id}/notes` | 201 | 任意 |
 | `POST` | `/conversations/{conversation_id}/audio` | 200 | 任意 |
+| `POST` | `/conversations/{conversation_id}/next-actions` | 201 | 必須（[next-actions.md](./next-actions.md) `NACT-07`） |
 
 - **IDEM-01** キーは `Idempotency-Key` ヘッダーで受け取る。本文の項目にはしない。
 - **IDEM-02** 上の 5 本ではキーを**任意**とする。キーが無いリクエストは、これまでどおり毎回新しく登録する（旧いアプリを動かし続けるため）。キーを送らないクライアントには二重登録の防止を保証しない。
@@ -63,7 +64,7 @@
 | `method` | varchar(10) | 不可 | `POST` など |
 | `path` | varchar(1024) | 不可 | 対象 ID を含むパス（`/cards/7/notes`） |
 | `request_hash` | varchar(64) | 不可 | 入力の照合値（SHA-256 の 16 進） |
-| `resource_kind` | varchar(32) | 可 | 作られたものの種類（`card` / `conversation` / `note`） |
+| `resource_kind` | varchar(32) | 可 | 作られたものの種類（`card` / `conversation` / `note` / `next_action`） |
 | `resource_id` | integer | 可 | 作られたものの ID |
 | `response_status` | integer | 可 | 初回に返した成功コード（201・200） |
 | `completed_at` | timestamptz | 可 | 成功した日時。NULL なら処理中 |
@@ -168,3 +169,4 @@
 | 2026-12-20 | 初版（#68） |
 | 2026-12-20 | 実装時に T-16（503 でキーを手放す）を追加（#68） |
 | 2026-12-20 | セルフレビューを受けて、キーを UUID の標準の書き方に揃える（`IDEM-10`）、止まった「処理中」を 5 分で無効にする（`IDEM-23`）を追記。`IDEM-19` を「ジョブの投入だけ失敗した場合もキーを消す」に変更し、理由を書いた。T-17〜T-19 を追加（#68） |
+| 2026-12-21 | 次のアクションの登録（`POST /conversations/{conversation_id}/next-actions`、#73）を表に追加。`IDEM-03` に従いキーは必須。`resource_kind` に `next_action` を追加 |
