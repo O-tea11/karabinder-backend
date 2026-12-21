@@ -5,7 +5,7 @@
 | 対象 Issue | #72 業界・タグ・会った期間の複合検索に対応する |
 | 状態 | レビュー待ち |
 | 作成日 | 2026-12-21 |
-| 関連 | 学習ドキュメント [30-card-filters.md](../30-card-filters.md)、[cards.md](./cards.md)（一覧・検索）、[tags.md](./tags.md)（`TAG-24`〜`TAG-27`）、[conversation-tags.md](./conversation-tags.md)、[exports.md](./exports.md)（会った期間 §2.1） |
+| 関連 | 学習ドキュメント [31-card-filters.md](../31-card-filters.md)、[cards.md](./cards.md)（一覧・検索）、[tags.md](./tags.md)（`TAG-24`〜`TAG-27`）、[conversation-tags.md](./conversation-tags.md)、[exports.md](./exports.md)（会った期間 §2.1） |
 
 この仕様は、実装・テスト・レビューの基準です。方式の選定理由は学習ドキュメントに書き、ここには書きません。
 表記（必須・推奨、要件 ID）は [specs/README.md](./README.md) に従います。
