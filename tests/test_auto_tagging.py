@@ -215,6 +215,56 @@ def test_job_saves_industry_and_tags(
     }
 
 
+def test_auto_tags_belong_to_one_conversation_and_remain_editable(
+    auth_client: TestClient,
+    worker_session: None,
+    fake_classifier: list[str],
+    logged_in_user: LoggedInUser,
+) -> None:
+    """同じ名刺の別の会話から混入せず、手動追加と手動解除を守る（CTAG-18〜20）。"""
+    card_id, meeting_id = _create_conversation(auth_client)
+    url = f"/conversations/{meeting_id}"
+    other = auth_client.post(f"/cards/{card_id}/conversations", json={"met_at": MET_AT}).json()
+    assert auth_client.post(f"/cards/{card_id}/tags", json={"name": "名刺のみ"}).is_success
+    for name in ("手動", "在庫管理"):
+        assert auth_client.post(f"{url}/tags", json={"name": name}).status_code == 201
+
+    classify_task.classify_conversation(meeting_id, logged_in_user.id)
+    tags = auth_client.get(url).json()["tags"]
+    assert sorted(t["name"] for t in tags) == sorted(["手動", "在庫管理", "見積もり"])
+    assert auth_client.get(f"/conversations/{other['id']}").json()["tags"] == []
+    tag_id = next(t["id"] for t in tags if t["name"] == "見積もり")
+    assert auth_client.delete(f"{url}/tags/{tag_id}").status_code == 204
+    assert auth_client.post(f"{url}/tags", json={"name": "見積提出済み"}).status_code == 201
+    classify_task.classify_conversation(meeting_id, logged_in_user.id)
+    assert fake_classifier == [SUMMARY]
+    card = auth_client.get(f"/cards/{card_id}").json()
+    assert any(tag["name"] == "見積もり" for tag in card["tags"])
+    updated = next(c for c in card["conversations"] if c["id"] == meeting_id)
+    assert {t["name"] for t in updated["tags"]} == {"手動", "在庫管理", "見積提出済み"}
+
+
+def test_changed_summary_prevents_stale_tags(
+    auth_client: TestClient,
+    worker_session: None,
+    monkeypatch: pytest.MonkeyPatch,
+    logged_in_user: LoggedInUser,
+) -> None:
+    """モデルが応答する間に要約を修正した場合、古い推定で付与しない。"""
+    card_id, meeting_id = _create_conversation(auth_client)
+    url = f"/conversations/{meeting_id}"
+
+    def change_summary(summary: str, *, settings: Settings) -> Classification:
+        assert auth_client.patch(url, json={"summary": "編集後の要約"}).is_success
+        return Classification(industry="製造", tags=("変更前のタグ",))
+
+    monkeypatch.setattr(classify_task, "classify_summary", change_summary)
+    with pytest.raises(RuntimeError, match="要約が変わりました"):
+        classify_task.classify_conversation(meeting_id, logged_in_user.id)
+    assert auth_client.get(url).json()["tags"] == []
+    assert auth_client.get(f"/cards/{card_id}").json()["tags"] == []
+
+
 def test_job_does_not_overwrite_an_existing_industry(
     auth_client: TestClient,
     db_session: Session,

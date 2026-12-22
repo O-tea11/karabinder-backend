@@ -327,8 +327,8 @@ class ConversationSummaryRead(BaseModel):
     #   混ぜると、一覧でどちらのタグか分からなくなる（CTAG-03）。
     #
     # source を含めない理由:
-    #   会話に付くのは利用者が確定したタグだけで、自動で付くものが無い（CTAG-07）。
-    #   名刺のタグ（CardTagRead）は #29 の自動タグがあるので source を返す。
+    #   会話のタグは自動・手動とも同一の付与として編集する（CTAG-07）。
+    #   名刺のタグ（CardTagRead）だけが付与元を保持する。
     #
     # 既定値を付けない理由は pain_points と同じ（required のままにする）
     tags: list[TagRead] = Field(

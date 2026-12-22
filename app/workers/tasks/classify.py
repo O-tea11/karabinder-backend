@@ -5,7 +5,7 @@
 このジョブがやること:
     1. 会話記録と、その要約を DB から読む
     2. Ollama（自分たちの機械の LLM）に要約を渡し、業界とタグを選ばせる
-    3. 業界が空の名刺にだけ業界を入れ、タグを source='auto' で付ける
+    3. 会話と参加者の名刺にタグを付け、業界が空の名刺にだけ業界を入れる
     4. 推定したことを classified_at に記録する（2 回目は何もしない）
 
 要約のジョブ（app/workers/tasks/summarize.py）が、要約を保存できたときに
@@ -97,8 +97,10 @@ def _run_classify_conversation(
     result = classify_summary(summary, settings=settings)
 
     with SessionLocal() as db:
-        # 読み直す理由は要約のジョブと同じ（生成の間に削除・編集されうる）
-        conversation = db.get(Conversation, conversation_id)
+        # 推定中はロックせず、書き込み時だけ直列化する。同時実行でも手で外したタグを戻さない。
+        conversation = db.get(
+            Conversation, conversation_id, with_for_update=True, populate_existing=True
+        )
         if conversation is None:
             logger.warning("推定中に会話記録が削除されました: id=%s", conversation_id)
             return "会話記録が削除されました"
@@ -107,29 +109,32 @@ def _run_classify_conversation(
             logger.info("推定中に他のジョブが推定を終えていました: id=%s", conversation_id)
             return "すでに推定済みです"
 
+        if conversation.summary != summary:
+            raise RuntimeError("推定中に要約が変わりました。最新の要約で再試行してください。")
+
         # 参加者全員の名刺に反映する（#67。PART-43）。
         # 会話の内容はその場にいた全員に関係するので、1 人目だけに付けると
         # 「同じ会話から推定したのに、名刺によってタグが違う」状態になる。
         # 参加者が 0 人の会話（未割当。PART-13）では付ける相手がいないため、
         # 推定済みの印だけを付けて終わる
         industry_set = 0
-        attached = 0
         for card in conversation.participants:
             if result.industry is not None and crud_card.set_card_industry_if_empty(
                 db, card, result.industry
             ):
                 industry_set += 1
-            attached += crud_tag.attach_tags_automatically(db, card, result.tags)
+        meeting_tags, attached = crud_tag.attach_tags_automatically(db, conversation, result.tags)
         crud_conversation.mark_conversation_classified(db, conversation)
     mark_done(conversation_id, ProcessingStepName.CLASSIFICATION, attempt=attempt)
 
     logger.info(
-        "推定を反映しました: id=%s / タグ %d 個 / 業界を入れた名刺 %d 枚",
+        "推定を反映しました: id=%s / 会話タグ %d 個 / 名刺タグ %d 個 / 業界を入れた名刺 %d 枚",
         conversation_id,
+        meeting_tags,
         attached,
         industry_set,
     )
-    return f"タグ {attached} 個 / 業界 {industry_set} 枚"
+    return f"会話タグ {meeting_tags} 個 / 名刺タグ {attached} 個 / 業界 {industry_set} 枚"
 
 
 if __name__ == "__main__":
