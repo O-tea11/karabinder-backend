@@ -181,8 +181,8 @@ class ConversationTag(Base):
         別の表にすると、名前の変更（PATCH /tags/{tag_id}）を 2 か所に行う必要が出る。
 
     source の列が無い理由（CTAG-07）:
-        保存するのは利用者が確定したタグだけで、自動で付くものが無い。
-        区別する相手がいないので列を作らない（card_tags は #29 の自動タグがあるため持つ）。
+        推定後は手動タグと同じ付け外しを行い、再推定で置き換えない。
+        同じ要約の重複処理は会話の classified_at で防ぐ。
     """
 
     __tablename__ = "conversation_tags"

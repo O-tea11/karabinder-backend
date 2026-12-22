@@ -145,42 +145,45 @@ def attach_tag(db: Session, card: Card, name: str) -> tuple[Tag, bool]:
     return tag, linked is not None
 
 
-def attach_tags_automatically(db: Session, card: Card, names: Sequence[str]) -> int:
-    """会話の要約から推定したタグを、名刺にまとめて付ける（ATG-10）。新しく付けた数を返す。
+def attach_tags_automatically(
+    db: Session, conversation: Conversation, names: Sequence[str]
+) -> tuple[int, int]:
+    """今回の推定だけを会話と参加者の名刺に反映し、追加数をそれぞれ返す。
 
-    attach_tag と分けている理由:
-        付け方は同じだが、source が違う（manual / auto）。
-        1 つの関数に引数で混ぜると、route から source="auto" を渡せてしまい、
-        「自動で付けた」という記録が人の操作でも作れることになる。
-        呼ぶ側を分けておけば、auto を書けるのはこの関数だけになる。
-
-    すでに付いているタグを上書きしない（ATG-11）:
-        ON CONFLICT DO NOTHING なので、手動で付いている行（source='manual'）は
-        そのまま残る。人が付けた記録を自動が塗り替えない。
-
-    まとめて 1 文で入れる理由:
-        タグは最大 5 個（ATG-08）。1 個ずつ commit すると、
-        途中で失敗したときに「半分だけ付いた」状態になる。
+    名刺には別の商談のタグもあるので、名刺から会話へのコピーはしない。
+    重複時は手動の付与を維持し、推定済み日時の保存と一緒に commit する。
     """
-    if not names:
-        return 0
+    cards = conversation.participants
+    if not names or not cards:
+        return 0, 0
 
-    tag_ids = [_tag_id_for(db, owner_id=card.owner_id, name=name) for name in names]
-
+    tag_ids = [
+        _tag_id_for(db, owner_id=conversation.owner_id, name=name) for name in sorted(set(names))
+    ]
     linked = db.scalars(
+        insert(ConversationTag)
+        .values([{"conversation_id": conversation.id, "tag_id": tag_id} for tag_id in tag_ids])
+        .on_conflict_do_nothing(
+            index_elements=[ConversationTag.conversation_id, ConversationTag.tag_id]
+        )
+        .returning(ConversationTag.tag_id)
+    ).all()
+    card_links = db.scalars(
         insert(CardTag)
         .values(
             [
                 {"card_id": card.id, "tag_id": tag_id, "source": TAG_SOURCE_AUTO}
+                for card in cards
                 for tag_id in tag_ids
             ]
         )
         .on_conflict_do_nothing(index_elements=[CardTag.card_id, CardTag.tag_id])
         .returning(CardTag.tag_id)
     ).all()
-    db.commit()
-    _forget_loaded_tags(db, card)
-    return len(linked)
+    _forget_loaded_conversation_tags(db, conversation)
+    for card in cards:
+        _forget_loaded_tags(db, card)
+    return len(linked), len(card_links)
 
 
 def detach_tag(db: Session, card: Card, tag_id: int) -> bool:

@@ -585,12 +585,14 @@ def set_card_industry_if_empty(db: Session, card: Card, industry: str) -> bool:
         「推定が industry を書く経路」をここ 1 つに絞り、
         route からの更新（update_card）と混ざらないようにする。
     """
-    if card.industry:
-        return False
-    card.industry = industry
-    db.commit()
-    db.refresh(card)
-    return True
+    # 推定中に手動で保存された業界も守る。タグと推定済み日時が揃うまで commit しない。
+    changed = db.scalar(
+        update(Card)
+        .where(Card.id == card.id, or_(Card.industry.is_(None), Card.industry == ""))
+        .values(industry=industry)
+        .returning(Card.id)
+    )
+    return changed is not None
 
 
 def delete_card(db: Session, card: Card) -> None:
